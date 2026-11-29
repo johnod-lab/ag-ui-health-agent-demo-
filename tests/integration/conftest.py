@@ -26,6 +26,7 @@ from app import security, server
 
 HOST = "127.0.0.1"
 TOKEN = security.new_token()
+BACKEND = server.resolve_backend()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -42,8 +43,10 @@ def model_credentials():
 
 
 @pytest.fixture(scope="session")
-def app():
-    return server.create_app(token=TOKEN, allowed_hosts=[HOST], static_dir=None)
+async def app():
+    application = server.create_app(token=TOKEN, allowed_hosts=[HOST], static_dir=None, backend=BACKEND)
+    async with application.router.lifespan_context(application):
+        yield application
 
 
 @pytest.fixture

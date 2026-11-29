@@ -104,11 +104,14 @@ function textOf(content: unknown): string {
 /**
  * Finds the tool call an interrupt is about, and what it asks.
  *
- * The server reports an approval as an interrupt whose metadata names the
- * original call (the interrupt's own id belongs to its bookkeeping call).
+ * The ADK bridge puts the original call and proposal under `metadata.adk`
+ * (the interrupt's own id belongs to its bookkeeping call). The Antigravity
+ * backend sets `toolCallId` directly and puts the proposal under
+ * `metadata.proposal`. Anything else falls back to a plain approval card.
  */
 export function readInterrupt(interrupt: Interrupt): { toolCallId: string | null; name: string | null; args: unknown; request: ApprovalRequest } {
-  const adk = rec(rec(interrupt.metadata)?.adk);
+  const metadata = rec(interrupt.metadata);
+  const adk = rec(metadata?.adk);
   const original = rec(adk?.originalFunctionCall);
   const confirmation = rec(adk?.toolConfirmation);
   return {
@@ -118,7 +121,7 @@ export function readInterrupt(interrupt: Interrupt): { toolCallId: string | null
     request: {
       interruptId: interrupt.id,
       message: interrupt.message ?? str(confirmation?.hint) ?? 'The agent is asking for your approval.',
-      payload: rec(confirmation?.payload),
+      payload: rec(confirmation?.payload) ?? rec(metadata?.proposal),
     },
   };
 }

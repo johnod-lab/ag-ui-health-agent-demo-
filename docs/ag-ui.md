@@ -28,7 +28,7 @@ The documentation says it "builds on top of the foundational protocols of the we
 What it is not:
 
 - **Not a user interface.** It says nothing about how things look. You build the interface, or use a kit that speaks the protocol.
-- **Not an agent framework and not a model.** It connects to those. This demo uses the Agent Development Kit (ADK) with a Gemini Flash model. The page talks to the protocol, not to ADK, with one exception: the details of an approval request arrive in a shape that the ADK bridge defines ([gotchas, entry 6](gotchas.md#6-approvals-need-a-resumable-adk-app-and-the-interrupt-has-the-bridges-shape)). Putting a different framework behind the page was not tried.
+- **Not an agent framework and not a model.** It connects to those. This demo runs **two** frameworks behind the same page, both calling a Gemini Flash model: the Agent Development Kit (ADK, default) and the Google Antigravity SDK (`--backend antigravity`). Swapping the framework behind the page needed only nine lines of frontend glue (see [benefit 6](#why-it-is-beneficial) and [gotchas, entry 14](gotchas.md#14-differences-between-the-adk-and-antigravity-sdk-bridges-on-the-wire)).
 - **Not A2UI.** The names are close. A2UI is a specification for agents to deliver interface widgets. AG-UI is the connection between the application and the agent. The documentation notes that they work together.
 
 ## Where it sits
@@ -72,7 +72,25 @@ Nine things you gain, each with what it looks like in this demo. The [flows](flo
 
 **5. The agent can act in the interface, on the application's terms.** The application offers tools of its own. Here the agent can point the main chart at the dates it is describing. The page defines that tool, checks its arguments and runs it; the server never does ([flow 3](flows.md#3-the-agent-uses-the-page-one-turn-two-runs)).
 
-**6. One contract, instead of wiring made for one pair.** The agent side and the application side meet at the protocol, not at each other. That is what should let you change one side without rewriting the other. This demo did not try it, and it has one place where the page still reads a shape that its bridge defines (see [what it does not do for you](#what-it-does-not-do-for-you)). On 2026-11-28 the documentation listed integrations for many agent frameworks (Google ADK, LangGraph, CrewAI, Microsoft Agent Framework, AWS Strands Agents, Pydantic AI, LlamaIndex and Mastra among them) and SDKs in several languages. A client does not have to be a web page either:
+**6. One contract, instead of wiring made for one pair.** The agent side and the application side meet at the protocol, not at each other. This demo puts that claim to the test by serving **both** Google ADK (`ag-ui-adk`) and the Google Antigravity SDK (`ag-ui-antigravity`) behind the same React page.
+
+What actually changed on the page to support the second framework: **nine lines of code in two files**, and nothing in any component:
+
+- `readInterrupt` in [`web/src/agent/transcript.ts`](../web/src/agent/transcript.ts) (2 lines): reads an approval proposal from a framework-neutral `metadata.proposal` alongside ADK's `metadata.adk.toolConfirmation.payload`.
+- [`web/src/agent/useHealthAgent.ts`](../web/src/agent/useHealthAgent.ts) (7 lines): also triggers the plan board's "updated" indicator on `STATE_SNAPSHOT`, because `ag-ui-antigravity` sends `STATE_SNAPSHOT` on state writes whereas `ag-ui-adk` sends `STATE_DELTA` plus an end-of-run snapshot.
+
+Every chart, tool card, progress card, alert, approval form, plan editor and inspector row worked unchanged across all nine Chrome end-to-end tests on both backends (see the [test report](test-report.md)). On the server side, porting to a second framework is real work — the two frameworks differ in how they manage sessions, tools, state and approvals — and the two bridges differ slightly on the wire:
+
+| Behaviour on the wire | ADK (`ag-ui-adk`) | Antigravity SDK (`ag-ui-antigravity`) |
+| --- | --- | --- |
+| Shared state writes | `STATE_DELTA` + end-of-run `STATE_SNAPSHOT` | `STATE_SNAPSHOT` immediately on write |
+| How state & page context reach the model | Rewritten into the system prompt every turn | Fixed session prompt + two silent read tools (`get_shared_state`, `get_app_context`) |
+| Approvals (interrupts) | Bookkeeping `adk_request_confirmation` call; proposal in `metadata.adk` | Paused async coroutine (`experimental_interrupt`); `toolCallId` set directly, proposal in `metadata.proposal` |
+| New message while approval is open | Rejected (`RUN_ERROR`, `INTERRUPT_RESUME_REQUIRED`) | Parked interrupt is abandoned cleanly; agent answers the new message without saving |
+| Server + browser tool in the same step | Bridge omits server `TOOL_CALL_START`; demo restores it | Both announced natively |
+| Default built-in tools | None (only the tools you pass) | File, shell, search and subagent tools exist in the harness; switched off here via `CapabilitiesConfig` |
+
+On 2026-11-28 the documentation listed integrations for many agent frameworks (Google ADK, Google Antigravity, LangGraph, CrewAI, Microsoft Agent Framework, AWS Strands Agents, Pydantic AI, LlamaIndex and Mastra among them) and SDKs in several languages. A client does not have to be a web page either:
 
 > The protocol describes an event stream rather than a rendering target, so a terminal, a mobile app, or a chat platform can each act as a client.
 
@@ -86,7 +104,7 @@ Nine things you gain, each with what it looks like in this demo. The [flows](flo
 
 - **It does not make the agent right, or safe.** The protocol carries what the agent does. Rules, checks on what comes from the browser, and sign-in are still yours. This demo writes its safety rules down and tests them (see the [test report](test-report.md)); one of them was found broken by a test and fixed.
 - **It does not design the interface.** Deciding that a sleep result should be a chart, or what an approval card needs, is still design work.
-- **The pieces around it are young and uneven.** Integrations differ in what they pass through. In this demo the ADK bridge had no events for progress, steps or alerts, and in one case sent tool results without their calls. Both were worked around, and both are written up in [gotchas](gotchas.md). The details of an approval request also arrive in a shape that belongs to the ADK bridge, not to the protocol, so the approval card would fall back to a plain one behind another framework. Pin versions, and test against the real thing.
+- **The pieces around it are young and uneven.** Integrations differ in what they pass through and in small wire details. On the ADK bridge, there were no events for progress, steps or alerts, and one step that mixed server and browser tools sent results without their calls; both were worked around. On the Antigravity bridge, shared state and custom interrupts live behind `experimental_*` helpers, state writes arrive as snapshots rather than deltas, reasoning needed an explicit thinking level on the endpoint, and the harness's built-in file and shell tools had to be switched off. Every difference seen in real runs is written up in [gotchas](gotchas.md). Pin versions, and test against the real thing.
 - **It is more than a chat box needs.** For plain question and answer, streaming text alone may be enough.
 
 A rule of thumb: the protocol earns its place as soon as the agent uses tools a person should see, changes anything, shares something a person can edit, or works for long enough that silence would be worrying. A health assistant does all four.

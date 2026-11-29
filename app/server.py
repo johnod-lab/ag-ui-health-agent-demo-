@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import ipaddress
 import logging
 import os
@@ -33,18 +34,25 @@ import sys
 from pathlib import Path
 
 import uvicorn
+from ag_ui.core import RunAgentInput
 from ag_ui_adk import add_adk_fastapi_endpoint
+from ag_ui_antigravity.endpoint import _stream as stream_antigravity
+from ag_ui_antigravity.endpoint import default_capabilities as antigravity_capabilities
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse, PlainTextResponse
+from sse_starlette.sse import EventSourceResponse
 from starlette.staticfiles import StaticFiles
 
 from . import config, security
 from .agent import build_agui_app
 from .agui.bridge import HealthBridge
+from .antigravity_agent import build_antigravity_agent
 from .health import dataset as ds
 
 logger = logging.getLogger("health_companion")
 
+BACKENDS = ("adk", "antigravity")
+DEFAULT_BACKEND = "adk"
 DEFAULT_PORT = 5173
 DEFAULT_STATIC_DIR = config.REPO_ROOT / "web" / "dist"
 MAX_REQUEST_BYTES = 1_000_000  # a run input carries the whole conversation; 1 MB is far more than enough
@@ -53,8 +61,16 @@ API_CALLS_PER_MINUTE = 120
 DEMO_USER_ID = "demo-user"  # one synthetic person; identity is never taken from the client
 
 
+def resolve_backend(value: str | None = None) -> str:
+    """Returns which agent backend to serve: 'adk' (default) or 'antigravity'."""
+    chosen = (value if value is not None else os.environ.get("HEALTH_DEMO_BACKEND") or DEFAULT_BACKEND).strip().lower()
+    if chosen not in BACKENDS:
+        raise ValueError(f"Unknown backend {chosen!r}. Choose one of: {', '.join(BACKENDS)}.")
+    return chosen
+
+
 def build_bridge() -> HealthBridge:
-    """The agent behind the AG-UI endpoint."""
+    """The ADK agent behind the AG-UI endpoint."""
     return HealthBridge.from_app(
         build_agui_app(),
         user_id=DEMO_USER_ID,
@@ -68,14 +84,36 @@ def build_bridge() -> HealthBridge:
     )
 
 
-def create_app(*, token: str, allowed_hosts: list[str], static_dir: Path | None = DEFAULT_STATIC_DIR) -> FastAPI:
+def create_app(
+    *,
+    token: str,
+    allowed_hosts: list[str],
+    static_dir: Path | None = DEFAULT_STATIC_DIR,
+    backend: str | None = None,
+) -> FastAPI:
     """Assembles the server. Every /api and /agent route needs the bearer token."""
     # TODO(security): no TLS. Fine on loopback; anything shared needs HTTPS in front.
     # TODO(security): one shared token, no user accounts. Use real sign-in (OIDC) before
     #   more than one person or any real data is involved.
     # TODO(security): run errors pass the upstream error text to the client, which helps
     #   when debugging a demo. Map them to generic messages before sharing this.
-    app = FastAPI(title="Health Companion (AG-UI demo)", docs_url=None, redoc_url=None, openapi_url=None)
+    chosen_backend = resolve_backend(backend)
+    antigravity = build_antigravity_agent() if chosen_backend == "antigravity" else None
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        if antigravity is not None:
+            await antigravity.close()
+
+    app = FastAPI(
+        title="Health Companion (AG-UI demo)",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+    app.state.backend = chosen_backend
 
     authenticated = Depends(security.require_token(token))
     agent_limit = Depends(security.RateLimiter(AGENT_RUNS_PER_MINUTE).dependency())
@@ -86,7 +124,18 @@ def create_app(*, token: str, allowed_hosts: list[str], static_dir: Path | None 
         """The synthetic dataset the charts draw from."""
         return JSONResponse(ds.load())
 
-    add_adk_fastapi_endpoint(app, build_bridge(), path="/agent", dependencies=[authenticated, agent_limit])
+    if antigravity is not None:
+
+        @app.post("/agent", dependencies=[authenticated, agent_limit])
+        async def antigravity_run(input_data: RunAgentInput) -> EventSourceResponse:
+            return EventSourceResponse(stream_antigravity(antigravity, input_data))
+
+        @app.get("/agent/capabilities", dependencies=[authenticated, api_limit])
+        async def antigravity_caps() -> dict:
+            return antigravity_capabilities(antigravity)
+
+    else:
+        add_adk_fastapi_endpoint(app, build_bridge(), path="/agent", dependencies=[authenticated, agent_limit])
 
     if static_dir is not None and (static_dir / "index.html").is_file():
         # The page itself holds no data and no secrets, so it is served without the token.
@@ -166,11 +215,22 @@ def main(argv: list[str] | None = None) -> int:
         "under another name; the 'Invalid host header' page says which. A leading dot allows every name "
         "under a domain, as in .preview.example.com. Can be given more than once.",
     )
+    parser.add_argument(
+        "--backend",
+        default=None,
+        help="Agent framework behind POST /agent: adk (default) or antigravity. Also read from HEALTH_DEMO_BACKEND.",
+    )
     parser.add_argument("--static-dir", type=Path, default=DEFAULT_STATIC_DIR)
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     logger.setLevel(logging.INFO)
+
+    try:
+        chosen_backend = resolve_backend(args.backend)
+    except ValueError as error:
+        print(f"--backend: {error}", file=sys.stderr)
+        return 2
 
     token = os.environ.get("HEALTH_DEMO_TOKEN") or security.new_token()
     if len(token) < security.MIN_TOKEN_CHARS:
@@ -187,10 +247,16 @@ def main(argv: list[str] | None = None) -> int:
 
     sockets, bound = bind_sockets(args.port, args.public_host)
     allowed_hosts = hosts_to_answer(args.public_host, bound, extra_hosts)
-    app = create_app(token=token, allowed_hosts=allowed_hosts, static_dir=args.static_dir)
+    app = create_app(token=token, allowed_hosts=allowed_hosts, static_dir=args.static_dir, backend=chosen_backend)
 
     open_host = args.public_host or "127.0.0.1"
-    logger.info("Listening on %s, port %s. Model: %s.", ", ".join(bound), args.port, config.model_name())
+    logger.info(
+        "Listening on %s, port %s. Backend: %s. Model: %s.",
+        ", ".join(bound),
+        args.port,
+        chosen_backend,
+        config.model_name(),
+    )
     logger.info("Answering to the host names: %s.", ", ".join(allowed_hosts))
     # The token goes in the URL fragment, which browsers do not send to servers or log in requests.
     print(f"\n  Open:  http://{open_host}:{args.port}/#token={token}\n", flush=True)

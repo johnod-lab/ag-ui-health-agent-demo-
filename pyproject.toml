@@ -15,14 +15,16 @@
 [project]
 name = "ag-ui-health-agent-demo"
 version = "0.1.0"
-description = "A personal health monitoring demo for the AG-UI protocol: an ADK agent with Gemini behind an AG-UI endpoint, and a React client."
+description = "A personal health monitoring demo for the AG-UI protocol: ADK and Google Antigravity SDK agents with Gemini behind one AG-UI endpoint, and one React client."
 readme = "README.md"
 license = "Apache-2.0"
 
 dependencies = [
     # Pinned exactly: the AG-UI bridge behaviour this demo relies on was verified on these versions.
-    "google-adk[gcp]==2.15.1",
+    "google-adk==2.15.1",
     "ag-ui-adk==0.14.0",
+    "ag-ui-antigravity==0.2.1",
+    "google-antigravity==0.1.24",
     "ag-ui-protocol==1.0.0",
     "fastapi>=0.165.0",
     "uvicorn>=0.54.0",

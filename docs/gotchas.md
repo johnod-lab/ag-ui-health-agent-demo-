@@ -8,10 +8,13 @@ Each entry is either something seen in a real run on the versions below, or a ca
 
 | What | Version | Where it is fixed |
 | --- | --- | --- |
-| `google-adk` | 2.15.1 | `pyproject.toml`, exact pin |
+| `google-adk` | 2.15.1 (without `[gcp]`) | `pyproject.toml`, exact pin |
 | `ag-ui-adk` (the ADK to AG-UI bridge) | 0.14.0 | `pyproject.toml`, exact pin |
+| `ag-ui-antigravity` (the Antigravity SDK to AG-UI bridge) | 0.2.1 | `pyproject.toml`, exact pin |
+| `google-antigravity` (bundles the Go `localharness` binary) | 0.1.24 | `pyproject.toml`, exact pin |
 | `ag-ui-protocol` (Python types) | 1.0.0 | `pyproject.toml`, exact pin |
 | `google-genai` | 2.34.0 | `uv.lock` (comes with ADK) |
+| `protobuf` | 7.36.2 | `uv.lock` (needed by `google-antigravity`) |
 | FastAPI, Starlette, Uvicorn, Pydantic | 0.165.0, 1.10.0, 0.54.0, 2.14.4 | `uv.lock` |
 | pytest, pytest-asyncio | 9.2.0, 1.5.0 | `uv.lock` |
 | `@ag-ui/client` | 1.0.5 | `web/package.json`, exact pin |
@@ -23,11 +26,13 @@ Each entry is either something seen in a real run on the versions below, or a ca
 | `uv` | 0.11.16 | a tool on the build machine, not a dependency |
 | Model | a Gemini Flash model on Vertex AI | `HEALTH_AGENT_MODEL` in `.env` (see `.env.example`) |
 
-**The one rule.** If you change `google-adk`, `ag-ui-adk`, `ag-ui-protocol`, `@ag-ui/client` or the model, run the live tests and the browser tests before you trust anything else in these documents:
+**The one rule.** If you change `google-adk`, `ag-ui-adk`, `ag-ui-antigravity`, `google-antigravity`, `ag-ui-protocol`, `@ag-ui/client` or the model, run the live tests and the browser tests on both backends before you trust anything else in these documents:
 
 ```bash
 uv run pytest tests/integration -s
+HEALTH_DEMO_BACKEND=antigravity uv run pytest tests/integration -s
 npm --prefix web run e2e
+HEALTH_DEMO_BACKEND=antigravity npm --prefix web run e2e -- --project=agent
 ```
 
 Both suites talk to the real model through the real server. Most of the entries below were found by them, not by reading release notes.
@@ -143,6 +148,24 @@ JavaScript dependencies are pinned to exact versions and installed with `npm ci 
 - **How this one was put right:** only the addresses were changed, and only after each of the 1,568 files was checked against PyPI by name and SHA-256. Nothing else in the file differs. With the public index declared, `uv lock --check` accepts the result as up to date. That check was made offline with uv 0.11.16. No install from the public index was run on the build machine.
 - **If you install through a mirror yourself:** uv compares the lock file with its own index, finds it out of date and rewrites it at the next `uv sync`, `uv run` or `uv lock`. Seen here: `The lockfile at uv.lock needs to be updated`. Set `UV_FROZEN=1`, or pass `--frozen`, and uv uses the file as it is. A frozen uv fetches from the addresses in the file, which are the public ones, so that only helps when the packages are installed already. Otherwise let uv rewrite the file, and do not commit the result.
 - **One gap the mirror left:** for two packages that only the optional `eval` extra needs, the mirror offered fewer files than PyPI has. `tokenizers` lacks four wheels (three for Windows, one for x86-64 Linux with musl) and its source archive. `httpx2-jsfetch` lacks its source archive and keeps its wheel. A plain `uv sync` installs neither package. `uv lock` on a machine that uses PyPI directly adds the files.
+
+### 13. `google-adk[gcp]` conflicts with `google-antigravity` on `protobuf`
+
+- **You see:** `uv lock` fails: `google-adk[gcp]==2.15.1` pulls `google-cloud-discoveryengine==0.13.12`, which caps `protobuf<7.0.0`, while `google-antigravity==0.1.24` requires `protobuf>=7.35`.
+- **Why:** The ADK project template added the `[gcp]` extra, which installs 20+ GCP service clients (BigQuery, Spanner, Discovery Engine, Pub/Sub, KMS, etc.) that this demo never imports; model calls go through `google-genai`.
+- **Do:** depend on plain `google-adk==2.15.1` (without `[gcp]`). Both frameworks then resolve cleanly in one environment with `protobuf==7.36.2`, and the locked runtime dependency count drops from 115 to 77.
+
+### 14. Differences between the ADK and Antigravity SDK bridges on the wire
+
+Verified on `ag-ui-adk` 0.14.0 and `ag-ui-antigravity` 0.2.1 with `google-antigravity` 0.1.24, both behind the same React page:
+
+- **Fixed session instructions.** `google-antigravity` sets `system_instructions` once when a session connects. Turn on `experimental_app_context=True` and `experimental_app_state=True` (silent `get_app_context` and `get_shared_state` tools) and instruct the model to call them before answering about the plan, goals, reminders or what is on screen.
+- **Reasoning needs an explicit thinking level.** With no `GeminiModelOptions` or `ThinkingLevel.LOW`, the harness emitted 0 `REASONING_*` chunks on `gemini-3.8-flash`. Setting `GeminiModelOptions(thinking_level=ThinkingLevel.MEDIUM)` on `VertexEndpoint` / `GeminiAPIEndpoint` streamed `REASONING_*` events cleanly.
+- **State writes arrive as `STATE_SNAPSHOT`, not `STATE_DELTA`.** `experimental_set_state()` emits `STATE_SNAPSHOT` immediately before `TOOL_CALL_RESULT`. The page's `useHealthAgent.ts` therefore triggers its state-updated indicator on both `STATE_DELTA` and non-empty `STATE_SNAPSHOT`.
+- **Interrupts carry no `metadata.adk` envelope.** `experimental_interrupt()` sets `interrupt.toolCallId` directly to the calling tool and passes custom metadata verbatim; `readInterrupt` in [`web/src/agent/transcript.ts`](../web/src/agent/transcript.ts) reads `metadata.proposal` alongside ADK's `metadata.adk.toolConfirmation.payload`. Sending a new user message while an interrupt is open is rejected by ADK (`RUN_ERROR`, `INTERRUPT_RESUME_REQUIRED`), whereas Antigravity abandons the parked interrupt cleanly and answers the new message without saving.
+- **Built-in harness tools are on by default.** The bundled Go `localharness` subprocess exposes file, search, subagent and shell tools unless restricted. [`app/antigravity_agent.py`](../app/antigravity_agent.py) passes `CapabilitiesConfig(enabled_tools=[BuiltinTools.FINISH])`, disables `ask_question`, points `workspaces` at an isolated empty temporary directory, sets `max_tool_calls_per_turn=25`, and shuts down the harness in FastAPI's `lifespan`.
+- **Side-channel events on Antigravity.** Because the SDK invokes custom Python tools inside the harness WebSocket reader task rather than the per-request HTTP task, [`app/antigravity_agent.py`](../app/antigravity_agent.py) emits `ACTIVITY_*`, `STEP_*` and `CUSTOM` events onto the active session bridge via `ag_ui_antigravity.ui_bridge._CURRENT_BRIDGE` — a private symbol tied to the exact pin `ag-ui-antigravity==0.2.1`. Because the bridge wraps every server tool with `TOOL_CALL_END` before invocation and `TOOL_CALL_RESULT` after return, those events land in valid protocol order automatically, and mixed server+browser tool steps are announced natively (no `demo.tool_call_restored` needed).
+- **One noisy warning on `ag-ui-antigravity`.** `google_genai.types` logs `use_json_schema is not True, which is not recommended` once when registering custom tools. Left as is; nothing fails.
 
 ## Part 2. Other things to look out for
 

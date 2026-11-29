@@ -10,6 +10,8 @@ You ask about 90 days of wearable and home blood pressure data. The agent answer
 
 **Built with [Google Antigravity](https://antigravity.google).** Its agent wrote the code, the tests and these documents from a plain-language request. A person set the goal, approved the plan and decided what was published. The [test report](docs/test-report.md) says what it ran and what failed along the way.
 
+**Two agent backends, one page.** The server runs either the [Agent Development Kit](https://adk.dev/) (ADK, default) or the [Google Antigravity SDK](https://github.com/google-antigravity/antigravity-sdk-python) (`--backend antigravity`) behind the same AG-UI endpoint and the same React client. Both are tested end to end against the real model.
+
 ## What AG-UI is
 
 AG-UI (the Agent–User Interaction protocol) is an open standard for the connection between an AI agent and the application a person is using. The application sends the agent one request. The agent answers with a stream of small, typed events: text, tool calls and their results, changes to shared state, progress, a request for approval. The application decides how to show each one.
@@ -41,12 +43,12 @@ The [walkthrough](docs/walkthrough.md) goes through these with screenshots. The 
 flowchart LR
   B["Browser<br/>React + AG-UI client"] -- "RunAgentInput" --> S["POST /agent"]
   S -- "typed events (SSE)" --> B
-  S --> A["ADK agent · Gemini Flash"] --> T["Tools: plain statistics<br/>over synthetic data"]
+  S --> A["ADK or Antigravity SDK<br/>Gemini Flash"] --> T["Tools: plain statistics<br/>over synthetic data"]
 ```
 
-- **Agent**: Agent Development Kit (ADK) with a Gemini Flash model. Ten tools read the data or write shared state. The tools do the arithmetic; the model explains it and is told never to state a number a tool did not return.
-- **Protocol**: the ADK to AG-UI bridge serves the agent at one endpoint. A small side channel lets tools emit the event kinds ADK has no equivalent for (activity, steps, custom).
-- **Web client**: React and the AG-UI client library, with no UI kit on top of the protocol, so each part of it is visible in the code.
+- **Agent (two selectable backends)**: [Agent Development Kit](https://adk.dev/) (ADK, default) or the Google Antigravity SDK (`--backend antigravity`), both calling a Gemini Flash model. Ten tools read the data or write shared state; both backends run the exact same statistics, validation and safety rules. The tools do the arithmetic; the model explains it and is told never to state a number a tool did not return.
+- **Protocol**: either the ADK bridge (`ag-ui-adk`, with a small side channel for activity, steps and alerts) or the Antigravity bridge (`ag-ui-antigravity`, with built-in file/shell tools switched off) serves `POST /agent`.
+- **Web client**: React and the AG-UI client library, with no UI kit on top of the protocol, so each part of it is visible in the code. Swapping the backend behind this page took nine lines of frontend glue.
 - **One process, one origin**: a FastAPI server serves the built web app, the chart data and the agent.
 
 [How it works](docs/how-it-works.md) explains each part and what goes over the wire. [Flows](docs/flows.md) shows how the parts work together, one interaction at a time, in diagrams drawn from real runs. [Gotchas](docs/gotchas.md) lists what went wrong along the way: version mismatches first, then everything else worth watching for.
@@ -69,7 +71,7 @@ uv sync
 npm --prefix web ci --ignore-scripts
 npm --prefix web run build
 
-# 3. Start
+# 3. Start (ADK backend by default, or add --backend antigravity)
 uv run python -m app.server
 ```
 
@@ -79,6 +81,8 @@ If your machine installs Python packages through a mirror, read [gotchas, entry 
 
 | Option | What it does |
 | --- | --- |
+| `--backend adk\|antigravity` | Choose the agent framework behind `POST /agent`: `adk` (default) or `antigravity` (Google Antigravity SDK) |
+| `HEALTH_DEMO_BACKEND` | The same as `--backend` (`adk` or `antigravity`) |
 | `--port 5173` | Port to listen on (default 5173) |
 | `--public-host my-workstation.example.com` | Also listen on that host's addresses, so you can open the app from another machine. Default: this machine only. There is no TLS, so use this only on a network you trust |
 | `--allow-host name` | Also answer requests addressed to this host name. Repeat it for more names. A leading dot allows every name under a domain: `--allow-host .proxy.example.com`. You need it when the app is reached under a name the server was not started with, for example through a proxy |
@@ -90,7 +94,7 @@ If your machine installs Python packages through a mirror, read [gotchas, entry 
 
 Model calls are billed to your project or key. A full run of the test suites makes a few dozen short calls.
 
-**Before you change a version.** The protocol libraries are pinned exactly (`google-adk`, `ag-ui-adk`, `ag-ui-protocol`, `@ag-ui/client`), and the model id is set in `.env`. Several things in this demo depend on how those exact versions behave. [Gotchas](docs/gotchas.md) says which, how you would notice, and what to run after an upgrade.
+**Before you change a version.** The protocol and agent libraries are pinned exactly (`google-adk`, `ag-ui-adk`, `ag-ui-antigravity`, `google-antigravity`, `ag-ui-protocol`, `@ag-ui/client`), and the model id is set in `.env`. Several things in this demo depend on how those exact versions behave. [Gotchas](docs/gotchas.md) says which, how you would notice, and what to run after an upgrade.
 
 Every run recorded in the [test report](docs/test-report.md) used the Vertex AI option. The API key option is wired up in the configuration and unit tested there, but no model call was made with it.
 
@@ -115,13 +119,14 @@ The [test report](docs/test-report.md) has the results of the last full run.
 
 ```text
 app/
-  agent.py            the agent: model, tools, planner
-  prompts.py          its instruction, rebuilt each turn with the current shared state
-  tools.py            10 tools: 7 that read, 3 that write (2 of those ask first)
-  health/             the dataset loader and the statistics
-  agui/               the bridge subclass and the side channel for tool events
-  server.py           one FastAPI app: /agent, /api/health and the web app
-  security.py         token check, host name check, rate limit, body limit, response headers
+  agent.py              the ADK agent: model, tools, planner
+  antigravity_agent.py  the Google Antigravity SDK agent: hardened harness, shared tool cores
+  prompts.py            shared rules: dynamic prompt for ADK, static prompt + silent tools for Antigravity
+  tools.py              10 tools and shared validation/tick logic: 7 read, 3 write (2 ask first)
+  health/               the dataset loader and the statistics
+  agui/                 the ADK bridge subclass and the side channel for tool events
+  server.py             one FastAPI app: /agent (--backend adk|antigravity), /api/health and the web app
+  security.py           token check, host name check, rate limit, body limit, response headers
 data/
   generate.py         makes the synthetic 90 days (deterministic)
   health_90d.json     its output
@@ -158,7 +163,7 @@ The agent code sits in `app/` because the project started from the ADK project t
 - **Reminders are not scheduled.** They are saved and shown; nothing notifies anyone.
 - **Progress steps are short.** Each check is arithmetic over 90 rows. The progress card shows the agent requesting checks one after another; nothing is delayed for effect.
 - **Model output varies.** The wording of answers, and sometimes the tools chosen, differ from run to run. The tests check structure and the numbers fixed by the data.
-- **One gap in the ADK bridge is closed here, not upstream.** When the model asks for a browser tool and server tools in one step, the bridge library does not announce the server tools' calls. This demo's server announces them itself, a little late. See [how it works](docs/how-it-works.md#when-the-agent-asks-for-both-kinds-of-tool-in-one-step).
+- **One gap in the ADK bridge is closed here, not upstream.** When the model asks for a browser tool and server tools in one step, the ADK bridge library does not announce the server tools' calls, so this demo's server announces them itself, a little late (see [how it works](docs/how-it-works.md#when-the-agent-asks-for-both-kinds-of-tool-in-one-step)). The Antigravity bridge announces both natively.
 - **Not load tested.** Everything here was exercised by one user at a time.
 
 ## Licence

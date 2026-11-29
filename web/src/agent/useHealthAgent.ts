@@ -223,6 +223,13 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
         onStateDeltaEvent: () => {
           if (live()) setStateUpdates((count) => count + 1);
         },
+        onStateSnapshotEvent: ({ event }) => {
+          if (!live()) return;
+          const state = rec(event.snapshot);
+          if (state && (state.plan !== undefined || state.goals !== undefined || state.reminders !== undefined)) {
+            setStateUpdates((count) => count + 1);
+          }
+        },
         onCustomEvent: ({ event }) => {
           if (!live() || event.name !== ALERT_EVENT) return;
           const alert = readAlert(event.value);

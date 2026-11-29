@@ -26,6 +26,8 @@ import { expect, test } from '@playwright/test';
 
 import { ask, conversation, eventRows, inspector, messageBox, openApp, replies, runStatus, send, toolCards, turnFinished, watchForProblems } from './helpers';
 
+const STATE_WRITE_EVENT = process.env.HEALTH_DEMO_BACKEND === 'antigravity' ? 'STATE_SNAPSHOT' : 'STATE_DELTA';
+
 test('streams an answer and draws the tool result', async ({ page }) => {
   const problems = watchForProblems(page);
   await openApp(page);
@@ -162,7 +164,7 @@ test('fills the plan board through shared state and sends the user’s edits bac
   const boxes = plan.getByRole('checkbox');
   expect(await boxes.count()).toBeGreaterThanOrEqual(4);
   await expect(plan).toContainText('Written by the agent');
-  await expect(eventRows(page, 'STATE_DELTA')).not.toHaveCount(0);
+  await expect(eventRows(page, STATE_WRITE_EVENT)).not.toHaveCount(0);
   await expect(toolCards(page).filter({ hasText: 'written to the plan board' })).toBeVisible();
 
   // The user edits the board: tick the first item, rename the second.
@@ -226,7 +228,7 @@ test('asks before changing a goal, and saves the number the user approves', asyn
   // In protocol terms: the first run ended with an interrupt, and the answer went back as a resume.
   await expect(eventRows(page, 'RUN_FINISHED').filter({ hasText: 'outcome: interrupt' })).toHaveCount(1);
   await expect(eventRows(page, 'RunAgentInput').filter({ hasText: 'resume: 1 answer' })).toHaveCount(1);
-  await expect(eventRows(page, 'STATE_DELTA')).not.toHaveCount(0);
+  await expect(eventRows(page, STATE_WRITE_EVENT)).not.toHaveCount(0);
 
   // The chart's goal line follows the shared state.
   await page.getByRole('button', { name: /^Steps\b/ }).click();

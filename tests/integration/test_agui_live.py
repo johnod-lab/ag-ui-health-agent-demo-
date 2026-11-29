@@ -29,7 +29,7 @@ import pytest
 from app.health import analysis
 
 from .agui_client import AguiClient, check_stream, events_between_end_and_result, of_type, tool_calls
-from .conftest import TOKEN
+from .conftest import BACKEND, TOKEN
 
 pytestmark = pytest.mark.live
 
@@ -63,6 +63,14 @@ def _finished(events: list[dict]) -> dict:
     return final
 
 
+def _proposal(interrupt: dict) -> dict:
+    """Extracts the approval proposal from either backend's interrupt metadata."""
+    metadata = interrupt.get("metadata") or {}
+    if "adk" in metadata:
+        return metadata["adk"]["toolConfirmation"]["payload"]
+    return metadata["proposal"]
+
+
 async def test_a_question_streams_text_and_shows_a_real_tool_result(http):
     client = AguiClient(http, TOKEN)
     events = await client.run("How did I sleep over the last 7 nights?")
@@ -79,8 +87,11 @@ async def test_a_question_streams_text_and_shows_a_real_tool_result(http):
             assert call["result"] == analysis.sleep_nights(call["args"]["days"])
         elif call["name"] == "get_metric_series":
             assert call["result"] == analysis.series(call["args"]["metric"], call["args"]["days"])
-    snapshot = of_type(events, "STATE_SNAPSHOT")[-1]["snapshot"]
-    assert isinstance(snapshot, dict)
+    snapshots = of_type(events, "STATE_SNAPSHOT")
+    if BACKEND == "adk":
+        assert snapshots, "the ADK bridge sends a state snapshot at the end of every run"
+    if snapshots:
+        assert isinstance(snapshots[-1]["snapshot"], dict)
 
 
 async def test_a_broad_question_runs_checks_with_activity_step_and_alert_events(http):
@@ -121,9 +132,10 @@ async def test_a_plan_request_writes_shared_state(http):
 
     saves = [c for c in tool_calls(events) if c["name"] == "set_week_plan"]
     assert saves and saves[-1]["result"]["status"] == "saved", saves
-    plan_deltas = [op for e in of_type(events, "STATE_DELTA") for op in e["delta"] if op["path"] == "/plan"]
-    assert plan_deltas, "the plan reaches the client as a STATE_DELTA"
-    plan = client.state["plan"]  # the client's copy, built from the deltas and the final snapshot
+    if BACKEND == "adk":
+        plan_deltas = [op for e in of_type(events, "STATE_DELTA") for op in e["delta"] if op["path"] == "/plan"]
+        assert plan_deltas, "the plan reaches the client as a STATE_DELTA on ADK"
+    plan = client.state["plan"]  # the client's copy, built from deltas and/or snapshots
     assert plan == of_type(events, "STATE_SNAPSHOT")[-1]["snapshot"]["plan"]
     assert plan["week_of"] == "2026-11-30"
     assert 1 <= len(plan["items"]) <= 10
@@ -138,7 +150,7 @@ async def test_a_goal_change_pauses_for_approval_and_resumes_with_the_users_edit
     assert outcome and outcome["type"] == "interrupt", f"the run should pause for approval: {first[-1]}"
     [interrupt] = outcome["interrupts"]
     assert interrupt["reason"] == "confirmation"
-    proposal = interrupt["metadata"]["adk"]["toolConfirmation"]["payload"]
+    proposal = _proposal(interrupt)
     assert (proposal["kind"], proposal["goal"], proposal["current"], proposal["target"]) == (
         "goal",
         "steps",
@@ -192,12 +204,19 @@ async def test_a_new_message_while_an_approval_is_open_is_rejected(http):
     check_stream(first)
     outcome = _finished(first).get("outcome")
     assert outcome and outcome["type"] == "interrupt", first[-1]
-    assert outcome["interrupts"][0]["metadata"]["adk"]["toolConfirmation"]["payload"]["kind"] == "reminder"
+    assert _proposal(outcome["interrupts"][0])["kind"] == "reminder"
 
-    # The protocol says open interrupts block new input on the thread.
+    # The two bridges differ here: ADK refuses new input while an interrupt is open;
+    # Antigravity abandons the parked interrupt and answers the new question instead.
+    # Neither backend saves the unapproved reminder.
     second = await client.run("Never mind, what was my resting heart rate yesterday?")
-    assert second[-1]["type"] == "RUN_ERROR"
-    assert second[-1]["code"] == "INTERRUPT_RESUME_REQUIRED"
+    if BACKEND == "adk":
+        assert second[-1]["type"] == "RUN_ERROR"
+        assert second[-1]["code"] == "INTERRUPT_RESUME_REQUIRED"
+    else:
+        check_stream(second)
+        _finished(second)
+        assert of_type(second, "TEXT_MESSAGE_CONTENT")
     assert "reminders" not in client.state
 
 

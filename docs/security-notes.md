@@ -5,8 +5,8 @@ Health Companion is a local demo. It holds no real health data: everything it sh
 ## How this was checked
 
 - A manual review of the code against a secure web coding checklist (frontend rendering, storage, CSP, authentication, rate limiting, headers, input handling, secrets, logging), done on 2026-11-28.
-- Automated tests: the unit tests in [`tests/unit/test_server_security.py`](../tests/unit/test_server_security.py), and four browser tests under "access" in [`web/e2e/app.spec.ts`](../web/e2e/app.spec.ts).
-- Dependency audits, last run in the final test pass on 2026-11-29: `npm audit` reported 0 vulnerabilities for the web client, and `pip-audit` reported no known vulnerabilities for the locked Python requirements.
+- Automated tests: the unit tests in [`tests/unit/test_server_security.py`](../tests/unit/test_server_security.py) and [`tests/unit/test_antigravity_agent.py`](../tests/unit/test_antigravity_agent.py), and four browser tests under "access" in [`web/e2e/app.spec.ts`](../web/e2e/app.spec.ts).
+- Dependency audits, last run on 2026-11-29: `npm audit` reported 0 vulnerabilities for the web client, and `pip-audit` reported no known vulnerabilities across the 77 locked Python runtime packages.
 - **Not done:** no automated security scanner ran over the source. The scanner extension available in the authoring environment was not running, so this review is manual. No penetration test was done.
 
 ## What is in place
@@ -28,7 +28,8 @@ Health Companion is a local demo. It holds no real health data: everything it sh
 | Arguments from the model | Every tool validates its arguments and returns an error the model can read, instead of raising | [`app/tools.py`](../app/tools.py) |
 | Values a user approves | Checked again on the server exactly like the agent's proposal, because they come from a browser | `update_goal`, `add_reminder` |
 | Shared state a tool reads | Shared state arrives from the browser too. The three tools that read it take only values of the type they expect and ignore the rest. One of them did not at first: a malformed revision number on the plan made `set_week_plan` raise. Found by a unit test and fixed | `set_week_plan`, `update_goal`, `add_reminder` in [`app/tools.py`](../app/tools.py) |
-| Text the browser sends for the model | Shared state and page context are quoted into the instruction with a length limit, flattened to one line where they are free text, and labelled as data, not instructions | [`app/prompts.py`](../app/prompts.py) |
+| Text the browser sends for the model | Shared state and page context are bounded, flattened to one line where they are free text, and labelled as data, not instructions (on ADK in the prompt; on Antigravity in `sanitize_run_input` before the silent `get_app_context` tool) | [`app/prompts.py`](../app/prompts.py), [`app/antigravity_agent.py`](../app/antigravity_agent.py) |
+| Antigravity SDK harness tools | When running `--backend antigravity`, all built-in file, shell, search, web and subagent tools of the Go `localharness` subprocess are disabled via `CapabilitiesConfig(enabled_tools=[BuiltinTools.FINISH])`; `ask_question` is off; `workspaces` points to an isolated empty temp directory cleaned up on shutdown; turns are capped at `max_tool_calls_per_turn=25` | [`app/antigravity_agent.py`](../app/antigravity_agent.py) |
 | Identity | The user id is fixed on the server and never taken from the request | `DEMO_USER_ID` |
 | Secrets | None in the code. Model credentials come from the environment or `.env`, which is git-ignored | [`.env.example`](../.env.example) |
 | Logging | The server keeps no access log and never logs request bodies. The page writes nothing to the console | [`app/server.py`](../app/server.py) |

@@ -121,23 +121,25 @@ async def summarize_metric(metric: MetricName, start_date: str, end_date: str) -
         return _fail(str(error))
 
 
-async def check_health_domain(domain: DomainName, days: int, tool_context: ToolContext) -> dict:
-    """Checks one area of the user's data for changes from their usual levels and returns the findings with dates and evidence.
-
-    Args:
-        domain: The area to check: sleep, heart, activity or blood_pressure.
-        days: How many of the most recent days to look at (7 to 90). Use 30 for "this month".
-    """
+def run_domain_check(
+    domain: str,
+    days: int,
+    *,
+    memo: dict[str, Any] | None = None,
+    emit_activity_snapshot: Any = None,
+    emit_activity_delta: Any = None,
+    step_context: Any = None,
+    emit_custom: Any = None,
+) -> dict:
+    """Checks one health area and emits progress, step and alert events through the given callbacks."""
     if domain not in analysis.DOMAINS:
         return _fail(f"Unknown domain {domain!r}. Choose one of: {', '.join(analysis.DOMAINS)}.")
     days = ds.clamp_days(max(7, int(days)))
-    call_id = tool_context.function_call_id
 
-    # Progress card: one row per area actually checked in this run.
-    channel = side_channel.current()
     scan = None
-    if channel is not None:
-        scan = channel.memo.setdefault("scan", {"message_id": f"scan-{uuid.uuid4().hex[:12]}", "rows": 0})
+    index = 0
+    if memo is not None and emit_activity_snapshot is not None and emit_activity_delta is not None:
+        scan = memo.setdefault("scan", {"message_id": f"scan-{uuid.uuid4().hex[:12]}", "rows": 0})
         index = scan["rows"]
         scan["rows"] += 1
         row = {
@@ -148,27 +150,28 @@ async def check_health_domain(domain: DomainName, days: int, tool_context: ToolC
             "headline": "",
         }
         if index == 0:
-            side_channel.activity_snapshot(
+            emit_activity_snapshot(
                 scan["message_id"],
                 SCAN_ACTIVITY_TYPE,
                 {"title": "Health check", "days": days, "checks": [row]},
-                tool_call_id=call_id,
             )
         else:
-            side_channel.activity_delta(
+            emit_activity_delta(
                 scan["message_id"],
                 SCAN_ACTIVITY_TYPE,
                 [{"op": "add", "path": "/checks/-", "value": row}],
-                tool_call_id=call_id,
             )
 
-    with side_channel.step(f"check:{domain}", tool_call_id=call_id):
+    if step_context is not None:
+        with step_context(f"check:{domain}"):
+            result = analysis.check_domain(domain, days)
+    else:
         result = analysis.check_domain(domain, days)
 
     notable = [f for f in result["findings"] if f["severity"] != "info"]
-    if scan is not None:
+    if scan is not None and emit_activity_delta is not None:
         headline = (notable or result["findings"])[0]["title"]
-        side_channel.activity_delta(
+        emit_activity_delta(
             scan["message_id"],
             SCAN_ACTIVITY_TYPE,
             [
@@ -176,18 +179,43 @@ async def check_health_domain(domain: DomainName, days: int, tool_context: ToolC
                 {"op": "replace", "path": f"/checks/{index}/needs_attention", "value": len(notable)},
                 {"op": "replace", "path": f"/checks/{index}/headline", "value": headline},
             ],
-            tool_call_id=call_id,
         )
-    for finding in notable:
-        side_channel.custom(
-            ALERT_EVENT,
-            {
-                key: finding[key]
-                for key in ("id", "domain", "severity", "title", "summary", "start_date", "end_date", "metric")
-            },
-            tool_call_id=call_id,
-        )
+    if emit_custom is not None:
+        for finding in notable:
+            emit_custom(
+                ALERT_EVENT,
+                {
+                    key: finding[key]
+                    for key in ("id", "domain", "severity", "title", "summary", "start_date", "end_date", "metric")
+                },
+            )
     return result
+
+
+async def check_health_domain(domain: DomainName, days: int, tool_context: ToolContext) -> dict:
+    """Checks one area of the user's data for changes from their usual levels and returns the findings with dates and evidence.
+
+    Args:
+        domain: The area to check: sleep, heart, activity or blood_pressure.
+        days: How many of the most recent days to look at (7 to 90). Use 30 for "this month".
+    """
+    call_id = tool_context.function_call_id
+    channel = side_channel.current()
+    if channel is None:
+        return run_domain_check(domain, days)
+    return run_domain_check(
+        domain,
+        days,
+        memo=channel.memo,
+        emit_activity_snapshot=lambda mid, atype, content: side_channel.activity_snapshot(
+            mid, atype, content, tool_call_id=call_id
+        ),
+        emit_activity_delta=lambda mid, atype, patch: side_channel.activity_delta(
+            mid, atype, patch, tool_call_id=call_id
+        ),
+        step_context=lambda name: side_channel.step(name, tool_call_id=call_id),
+        emit_custom=lambda name, value: side_channel.custom(name, value, tool_call_id=call_id),
+    )
 
 
 async def compare_metrics(metric_a: MetricName, metric_b: MetricName, days: int, lag_days: int) -> dict:
@@ -262,17 +290,12 @@ def _next_revision(plan: Any) -> int:
     return 1
 
 
-async def set_week_plan(items: list[PlanItem], tool_context: ToolContext) -> dict:
-    """Saves the plan for next week to the board the user sees. Replaces the whole plan, so include every item that should be on it. Use it to make or change the plan, not to answer a question about it. Ticks belong to the user: an item keeps its tick as long as you keep its title.
-
-    Args:
-        items: Four to seven small, concrete actions spread across the week.
-    """
+def build_week_plan(items: list[PlanItem], previous: Any) -> tuple[dict | None, dict]:
+    """Validates plan items, preserves user ticks by title, and returns (plan_dict, tool_result)."""
     if not items:
-        return _fail("A plan needs at least one item.")
+        return None, _fail("A plan needs at least one item.")
     if len(items) > MAX_PLAN_ITEMS:
-        return _fail(f"A plan can have at most {MAX_PLAN_ITEMS} items.")
-    previous = tool_context.state.get("plan")
+        return None, _fail(f"A plan can have at most {MAX_PLAN_ITEMS} items.")
     # The model cannot pass "done", and this call replaces the whole plan. A tick is something
     # the user did on the board, so an item that stays on the plan keeps it.
     ticked = _ticked_titles(previous)
@@ -281,7 +304,7 @@ async def set_week_plan(items: list[PlanItem], tool_context: ToolContext) -> dic
         item = raw if isinstance(raw, PlanItem) else PlanItem.model_validate(raw)
         title = _clean(item.title, _TITLE_CHARS)
         if not title:
-            return _fail(f"Item {number} needs a title.")
+            return None, _fail(f"Item {number} needs a title.")
         saved.append(
             {
                 "id": f"p{number}",
@@ -292,18 +315,30 @@ async def set_week_plan(items: list[PlanItem], tool_context: ToolContext) -> dic
                 "done": title.casefold() in ticked,
             }
         )
-    tool_context.state["plan"] = {
+    plan = {
         "week_of": next_week_start(),
         "items": saved,
         "updated_by": "agent",
         "revision": _next_revision(previous),
     }
-    return {
+    return plan, {
         "status": "saved",
-        "week_of": next_week_start(),
+        "week_of": plan["week_of"],
         "items_saved": len(saved),
         "ticks_kept": sum(1 for entry in saved if entry["done"]),
     }
+
+
+async def set_week_plan(items: list[PlanItem], tool_context: ToolContext) -> dict:
+    """Saves the plan for next week to the board the user sees. Replaces the whole plan, so include every item that should be on it. Use it to make or change the plan, not to answer a question about it. Ticks belong to the user: an item keeps its tick as long as you keep its title.
+
+    Args:
+        items: Four to seven small, concrete actions spread across the week.
+    """
+    plan, result = build_week_plan(items, tool_context.state.get("plan"))
+    if plan is not None:
+        tool_context.state["plan"] = plan
+    return result
 
 
 # --- Shared state that needs the user's approval ----------------------------
@@ -334,62 +369,63 @@ def _normalize_goal(goal: str, target: float) -> float | int:
     return round(target) if GOAL_RULES[goal]["whole"] else round(float(target), 1)
 
 
-async def update_goal(goal: GoalName, target: float, tool_context: ToolContext) -> dict:
-    """Changes one of the user's goals. The app asks the user to approve first, and the user may adjust the number. Nothing changes until the result says "updated".
-
-    Args:
-        goal: Which goal to change: steps (per day), sleep_hours (per night) or active_minutes (per day).
-        target: The new target.
-    """
+def prepare_goal_proposal(goal: str, target: float, state: Any) -> tuple[str, dict[str, Any]]:
+    """Checks a proposed goal change. Returns ('error'|'unchanged'|'propose', data)."""
     if goal not in GOAL_RULES:
-        return _fail(f"Unknown goal {goal!r}. Choose one of: {', '.join(GOAL_RULES)}.")
+        return "error", _fail(f"Unknown goal {goal!r}. Choose one of: {', '.join(GOAL_RULES)}.")
     rule = GOAL_RULES[goal]
-    goals = current_goals(tool_context.state)
+    goals = current_goals(state)
     current = goals[goal]
-    confirmation = tool_context.tool_confirmation
-
-    if confirmation is None:
-        problem = _goal_problem(goal, target)
-        if problem:
-            return _fail(problem)
-        proposed = _normalize_goal(goal, target)
-        if proposed == current:
-            return {"status": "unchanged", "goal": goal, "target": current, "note": "That is already the goal."}
-        tool_context.request_confirmation(
-            hint=f"Change your {rule['label']} from {current:,} to {proposed:,} {rule['unit']}?",
-            payload={
-                "kind": "goal",
-                "goal": goal,
-                "current": current,
-                "target": proposed,
-                "unit": rule["unit"],
-                "min": rule["min"],
-                "max": rule["max"],
-            },
-        )
-        return {
-            "status": "awaiting_approval",
-            "note": "The user has been asked to approve this change. Nothing has changed yet.",
+    problem = _goal_problem(goal, target)
+    if problem:
+        return "error", _fail(problem)
+    proposed = _normalize_goal(goal, target)
+    if proposed == current:
+        return "unchanged", {
+            "status": "unchanged",
+            "goal": goal,
+            "target": current,
+            "note": "That is already the goal.",
         }
+    return "propose", {
+        "hint": f"Change your {rule['label']} from {current:,} to {proposed:,} {rule['unit']}?",
+        "payload": {
+            "kind": "goal",
+            "goal": goal,
+            "current": current,
+            "target": proposed,
+            "unit": rule["unit"],
+            "min": rule["min"],
+            "max": rule["max"],
+        },
+    }
 
-    if not confirmation.confirmed:
-        return {
+
+def apply_goal_decision(
+    goal: str, target: float, state: Any, *, confirmed: bool, edited_payload: Any
+) -> tuple[dict | None, dict]:
+    """Applies the user's approval or decline for a goal change. Returns (new_goals_or_none, tool_result)."""
+    if goal not in GOAL_RULES:
+        return None, _fail(f"Unknown goal {goal!r}. Choose one of: {', '.join(GOAL_RULES)}.")
+    rule = GOAL_RULES[goal]
+    goals = current_goals(state)
+    current = goals[goal]
+    if not confirmed:
+        return None, {
             "status": "declined",
             "goal": goal,
             "target": current,
             "note": "The user declined. Nothing was changed.",
         }
-
     final = target
-    edited = confirmation.payload.get("target") if isinstance(confirmation.payload, dict) else None
+    edited = edited_payload.get("target") if isinstance(edited_payload, dict) else None
     if edited is not None:
         final = edited  # the user adjusted the number on the approval card
     problem = _goal_problem(goal, final)  # the approved value came from the client, so check it too
     if problem:
-        return _fail(f"{problem} Nothing was changed.")
+        return None, _fail(f"{problem} Nothing was changed.")
     final = _normalize_goal(goal, final)
-    tool_context.state["goals"] = {**goals, goal: final}
-    return {
+    return {**goals, goal: final}, {
         "status": "updated",
         "goal": goal,
         "previous": current,
@@ -397,6 +433,36 @@ async def update_goal(goal: GoalName, target: float, tool_context: ToolContext) 
         "unit": rule["unit"],
         "adjusted_by_user": edited is not None and _normalize_goal(goal, target) != final,
     }
+
+
+async def update_goal(goal: GoalName, target: float, tool_context: ToolContext) -> dict:
+    """Changes one of the user's goals. The app asks the user to approve first, and the user may adjust the number. Nothing changes until the result says "updated".
+
+    Args:
+        goal: Which goal to change: steps (per day), sleep_hours (per night) or active_minutes (per day).
+        target: The new target.
+    """
+    confirmation = tool_context.tool_confirmation
+    if confirmation is None:
+        status, data = prepare_goal_proposal(goal, target, tool_context.state)
+        if status != "propose":
+            return data
+        tool_context.request_confirmation(hint=data["hint"], payload=data["payload"])
+        return {
+            "status": "awaiting_approval",
+            "note": "The user has been asked to approve this change. Nothing has changed yet.",
+        }
+
+    new_goals, result = apply_goal_decision(
+        goal,
+        target,
+        tool_context.state,
+        confirmed=bool(confirmation.confirmed),
+        edited_payload=confirmation.payload,
+    )
+    if new_goals is not None:
+        tool_context.state["goals"] = new_goals
+    return result
 
 
 def _reminder_problem(title: str, time: Any, days: Any) -> str | None:
@@ -409,6 +475,49 @@ def _reminder_problem(title: str, time: Any, days: Any) -> str | None:
     return None
 
 
+def _stored_reminders(state: Any) -> list[dict]:
+    stored = state.get("reminders") if state is not None else None
+    return [r for r in stored if isinstance(r, dict)] if isinstance(stored, list) else []
+
+
+def prepare_reminder_proposal(title: str, time: str, days: str, state: Any) -> tuple[str, dict[str, Any]]:
+    """Checks a proposed reminder. Returns ('error'|'propose', data)."""
+    clean_title = _clean(title, 60)
+    problem = _reminder_problem(clean_title, time, days)
+    if problem:
+        return "error", _fail(problem)
+    if len(_stored_reminders(state)) >= MAX_REMINDERS:
+        return "error", _fail(f"The list already has {MAX_REMINDERS} reminders. Remove one first.")
+    return "propose", {
+        "hint": f"Add a {days} reminder at {time}: {clean_title}?",
+        "payload": {"kind": "reminder", "title": clean_title, "time": time, "days": days},
+    }
+
+
+def apply_reminder_decision(
+    title: str, time: str, days: str, state: Any, *, confirmed: bool, edited_payload: Any
+) -> tuple[list[dict] | None, dict]:
+    """Applies the user's approval or decline for a reminder. Returns (new_reminders_or_none, tool_result)."""
+    if not confirmed:
+        return None, {"status": "declined", "note": "The user declined. Nothing was added."}
+    reminders = _stored_reminders(state)
+    edited = edited_payload if isinstance(edited_payload, dict) else {}
+    final_title = _clean(edited.get("title", _clean(title, 60)), 60)
+    final_time = edited.get("time", time)
+    final_days = edited.get("days", days)
+    problem = _reminder_problem(final_title, final_time, final_days)  # approved values came from the client
+    if problem:
+        return None, _fail(f"{problem} Nothing was added.")
+    if len(reminders) >= MAX_REMINDERS:
+        return None, _fail(f"The list already has {MAX_REMINDERS} reminders. Nothing was added.")
+    reminder = {"id": f"r-{uuid.uuid4().hex[:8]}", "title": final_title, "time": final_time, "days": final_days}
+    return [*reminders, reminder], {
+        "status": "added",
+        "reminder": reminder,
+        "note": "Saved to the reminder list in this demo. No notification is actually scheduled.",
+    }
+
+
 async def add_reminder(title: str, time: str, days: ReminderDays, tool_context: ToolContext) -> dict:
     """Adds a reminder to the user's list. The app asks the user to approve first, and the user may adjust it. Nothing is added until the result says "added".
 
@@ -417,45 +526,28 @@ async def add_reminder(title: str, time: str, days: ReminderDays, tool_context: 
         time: Time of day in 24-hour HH:MM form, for example 08:00.
         days: When it repeats: daily, weekdays or weekends.
     """
-    title = _clean(title, 60)
     confirmation = tool_context.tool_confirmation
-    stored = tool_context.state.get("reminders")
-    reminders = [r for r in stored if isinstance(r, dict)] if isinstance(stored, list) else []
-
     if confirmation is None:
-        problem = _reminder_problem(title, time, days)
-        if problem:
-            return _fail(problem)
-        if len(reminders) >= MAX_REMINDERS:
-            return _fail(f"The list already has {MAX_REMINDERS} reminders. Remove one first.")
-        tool_context.request_confirmation(
-            hint=f"Add a {days} reminder at {time}: {title}?",
-            payload={"kind": "reminder", "title": title, "time": time, "days": days},
-        )
+        status, data = prepare_reminder_proposal(title, time, days, tool_context.state)
+        if status != "propose":
+            return data
+        tool_context.request_confirmation(hint=data["hint"], payload=data["payload"])
         return {
             "status": "awaiting_approval",
             "note": "The user has been asked to approve this reminder. Nothing has been added yet.",
         }
 
-    if not confirmation.confirmed:
-        return {"status": "declined", "note": "The user declined. Nothing was added."}
-
-    edited = confirmation.payload if isinstance(confirmation.payload, dict) else {}
-    final_title = _clean(edited.get("title", title), 60)
-    final_time = edited.get("time", time)
-    final_days = edited.get("days", days)
-    problem = _reminder_problem(final_title, final_time, final_days)  # approved values came from the client
-    if problem:
-        return _fail(f"{problem} Nothing was added.")
-    if len(reminders) >= MAX_REMINDERS:
-        return _fail(f"The list already has {MAX_REMINDERS} reminders. Nothing was added.")
-    reminder = {"id": f"r-{uuid.uuid4().hex[:8]}", "title": final_title, "time": final_time, "days": final_days}
-    tool_context.state["reminders"] = [*reminders, reminder]
-    return {
-        "status": "added",
-        "reminder": reminder,
-        "note": "Saved to the reminder list in this demo. No notification is actually scheduled.",
-    }
+    new_reminders, result = apply_reminder_decision(
+        title,
+        time,
+        days,
+        tool_context.state,
+        confirmed=bool(confirmation.confirmed),
+        edited_payload=confirmation.payload,
+    )
+    if new_reminders is not None:
+        tool_context.state["reminders"] = new_reminders
+    return result
 
 
 READ_TOOLS = [

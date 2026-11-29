@@ -218,4 +218,26 @@ describe('readInterrupt', () => {
       request: { interruptId: 'i1', message: 'The agent is asking for your approval.', payload: null },
     });
   });
+
+  it('reads a framework-neutral proposal from metadata.proposal using interrupt.toolCallId', () => {
+    const agInterrupt: Interrupt = {
+      id: 'ag-int-1',
+      reason: 'confirmation',
+      message: 'Change your daily step goal from 8,000 to 9,000 steps?',
+      toolCallId: 'call-99',
+      metadata: {
+        proposal: { kind: 'goal', goal: 'steps', current: 8000, target: 9000, unit: 'steps', min: 2000, max: 20000 },
+      },
+    };
+    expect(readInterrupt(agInterrupt)).toEqual({
+      toolCallId: 'call-99',
+      name: null,
+      args: undefined,
+      request: {
+        interruptId: 'ag-int-1',
+        message: 'Change your daily step goal from 8,000 to 9,000 steps?',
+        payload: { kind: 'goal', goal: 'steps', current: 8000, target: 9000, unit: 'steps', min: 2000, max: 20000 },
+      },
+    });
+  });
 });

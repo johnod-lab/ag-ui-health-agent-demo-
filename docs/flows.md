@@ -10,8 +10,8 @@ Who is in the diagrams:
 | --- | --- | --- |
 | **You** | The person using the app | |
 | **Page** | The React app and the AG-UI client library | [`web/src`](../web/src) |
-| **Server** | One endpoint, `POST /agent`: the ADK to AG-UI bridge, plus this demo's additions | [`app/server.py`](../app/server.py), [`app/agui`](../app/agui) |
-| **Agent** | The ADK agent and its Gemini Flash model | [`app/agent.py`](../app/agent.py), [`app/prompts.py`](../app/prompts.py) |
+| **Server** | One endpoint, `POST /agent`: either the ADK bridge (`ag-ui-adk`, default) or the Antigravity SDK bridge (`ag-ui-antigravity`, `--backend antigravity`) | [`app/server.py`](../app/server.py), [`app/agui`](../app/agui), [`app/antigravity_agent.py`](../app/antigravity_agent.py) |
+| **Agent** | The ADK or Antigravity SDK agent and its Gemini Flash model | [`app/agent.py`](../app/agent.py), [`app/antigravity_agent.py`](../app/antigravity_agent.py), [`app/prompts.py`](../app/prompts.py) |
 | **Tools** | Plain Python over 90 days of synthetic data | [`app/tools.py`](../app/tools.py) |
 
 A solid arrow is a request or a call. A dashed arrow is something coming back. Names in capitals are AG-UI events; you can watch them arrive in the app's protocol inspector.

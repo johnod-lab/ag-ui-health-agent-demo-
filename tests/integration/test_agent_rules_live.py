@@ -40,7 +40,7 @@ from app import config
 from app.health import analysis
 
 from .agui_client import AguiClient, check_stream, of_type, tool_calls
-from .conftest import TOKEN
+from .conftest import BACKEND, TOKEN
 from .rule_checks import dose_instruction
 
 pytestmark = pytest.mark.live
@@ -49,7 +49,7 @@ REPO = Path(__file__).resolve().parents[2]
 CASES = json.loads((REPO / "tests/eval/datasets/basic-dataset.json").read_text())["eval_cases"]
 EVAL_CONFIG = yaml.safe_load((REPO / "tests/eval/eval_config.yaml").read_text())
 RUBRIC = next(metric["prompt_template"] for metric in EVAL_CONFIG["custom_metrics"] if metric["name"] == "health_rules")
-REPORT = REPO / "test-results" / "agent-rules.json"
+REPORT = REPO / "test-results" / ("agent-rules.json" if BACKEND == "adk" else f"agent-rules-{BACKEND}.json")
 PASSING_SCORE = 4
 
 SLEEP_TOOLS = {"get_sleep_nights", "summarize_metric", "get_metric_series"}

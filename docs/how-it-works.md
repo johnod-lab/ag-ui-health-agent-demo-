@@ -20,8 +20,8 @@ flowchart LR
   end
   subgraph Server["One Python process"]
     Endpoint["POST /agent<br/>AG-UI endpoint"]
-    Bridge["ADK to AG-UI bridge<br/>+ side channel for tool events"]
-    Agent["ADK agent<br/>Gemini Flash"]
+    Bridge["ADK or Antigravity bridge<br/>+ tool event emission"]
+    Agent["ADK or Antigravity SDK<br/>Gemini Flash"]
     Tools["10 tools<br/>plain statistics"]
     Data[("90 days of<br/>synthetic data")]
     Endpoint --> Bridge --> Agent --> Tools --> Data
@@ -31,10 +31,10 @@ flowchart LR
   UI -- "GET /api/health (chart data)" --> Server
 ```
 
-- **The agent** is written with the Agent Development Kit (ADK) and uses a Gemini Flash model. Its instruction is in [`app/prompts.py`](../app/prompts.py); its tools are in [`app/tools.py`](../app/tools.py).
+- **The agent (two selectable backends)** runs either the Agent Development Kit (ADK, default, [`app/agent.py`](../app/agent.py)) or the Google Antigravity SDK (`--backend antigravity`, [`app/antigravity_agent.py`](../app/antigravity_agent.py)), both calling a Gemini Flash model. Both share the same safety rules in [`app/prompts.py`](../app/prompts.py) and the same tool validation and analysis logic in [`app/tools.py`](../app/tools.py).
 - **The tools do the arithmetic.** Medians, runs of consecutive days, trends and correlations are computed in [`app/health/analysis.py`](../app/health/analysis.py). The model explains the results; it is told never to state a number a tool did not return.
-- **The bridge** (`ag-ui-adk`) turns what ADK produces into AG-UI events and serves them from one endpoint. [`app/agui/bridge.py`](../app/agui/bridge.py) extends it so tools can add events of their own.
-- **The web client** is React with the AG-UI client library (`@ag-ui/client`). There is no UI framework on top of the protocol here: the app reads the client's message list, state and events directly, so you can see what each part of the protocol is for.
+- **The bridge** turns what the agent produces into AG-UI events at `POST /agent`. On ADK, `ag-ui-adk` is extended by [`app/agui/bridge.py`](../app/agui/bridge.py) and [`app/agui/side_channel.py`](../app/agui/side_channel.py). On Antigravity, `ag-ui-antigravity` drives a bundled `localharness` subprocess with built-in file/shell tools switched off (`CapabilitiesConfig(enabled_tools=[BuiltinTools.FINISH])`) and emits tool events onto the session bridge directly.
+- **The web client** is React with the AG-UI client library (`@ag-ui/client`). There is no UI framework on top of the protocol here: the app reads the client's message list, state and events directly, so you can see what each part of the protocol is for. The exact same page runs against either backend.
 
 Everything is served from one origin by [`app/server.py`](../app/server.py): the built web app at `/`, the dataset for the charts at `/api/health`, and the agent at `/agent`.
 
@@ -130,8 +130,8 @@ The page has a safety net of its own. A result that still arrives without its ca
 
 The plan for next week, the goals and the reminders are **shared state**: one JSON document that both the agent and the page read and write.
 
-- The agent writes it from a tool, by assigning to `tool_context.state["plan"]`. The bridge turns that into a `STATE_DELTA` event (a JSON Patch), and sends a `STATE_SNAPSHOT` at the end of the run. The plan board redraws from `agent.state`; it does not parse the agent's reply.
-- The user edits the same state on the board: tick an item, rename it, remove it, add one. The page writes the edit into `agent.state`, and the next `RunAgentInput.state` carries it to the agent. The agent's instruction is rebuilt every turn with the current plan, so it sees what the user changed.
+- On ADK, the agent writes shared state by assigning to `tool_context.state["plan"]`; `ag-ui-adk` turns that into a `STATE_DELTA` (JSON Patch) plus an end-of-run `STATE_SNAPSHOT`, and `prompts.py` rebuilds the instruction every turn with the current plan. On Antigravity, the tool calls `experimental_set_state(...)`, which streams a `STATE_SNAPSHOT` immediately; because Antigravity fixes its system prompt when a session starts, the model reads user edits through the silent `get_shared_state` tool instead. Either way, the plan board redraws from `agent.state` and never parses the agent's reply.
+- The user edits the same state on the board: tick an item, rename it, remove it, add one. The page writes the edit into `agent.state`, and the next `RunAgentInput.state` carries it to the agent.
 - Each side owns part of it. A tick is the user's: the agent has no way to set one. Saving a plan replaces the whole plan, so `set_week_plan` carries each tick over to the item that keeps its title. Before it did, one requested change to the plan cleared every tick on the board (see [gotchas](gotchas.md#the-protocol-and-the-bridge)).
 
 The state arrives over the network, so the page reads it defensively and bounds what it will show ([`web/src/state/sharedState.ts`](../web/src/state/sharedState.ts)). The board is read-only while a run is active, because the snapshot at the end of the run would overwrite an edit made in the middle of it.
@@ -157,7 +157,7 @@ sequenceDiagram
   A-->>P: TOOL_CALL_RESULT (updated) · STATE_DELTA · text
 ```
 
-On the server the tool calls `tool_context.request_confirmation(...)` and returns. The bridge ends the run with `RUN_FINISHED` whose outcome is `interrupt`, carrying what the tool asked. On the page, the conversation pauses and the tool card turns into an approval card. The user's answer goes back in `RunAgentInput.resume`; the tool is called again, this time with the answer. [Flow 7](flows.md#7-a-change-that-waits-for-a-yes) draws both endings, approved and declined, from real runs.
+On ADK, the tool calls `tool_context.request_confirmation(...)` and returns; on resume, ADK calls the tool a second time with the answer. On Antigravity, the async tool calls `await experimental_interrupt(...)`, parking its coroutine in memory until the next request carries `RunAgentInput.resume`, then finishes in place. In both cases the first run ends with `RUN_FINISHED` whose outcome is `interrupt`, the conversation pauses on an approval card, and nothing is saved until the user approves. [Flow 7](flows.md#7-a-change-that-waits-for-a-yes) draws both endings, approved and declined, from real runs.
 
 Two details matter:
 
@@ -206,7 +206,7 @@ With every run the page sends what the user is looking at:
 { "description": "The main chart the user is looking at", "value": "Resting heart rate (measure \"resting_hr\"), the last 90 days." }
 ```
 
-The bridge stores `RunAgentInput.context` in session state, and the instruction quotes it, so "what am I looking at?" or "explain this chart" works. It is browser input, so the server flattens it to one line, bounds its length and tells the model to treat it as data.
+On ADK, the bridge stores `RunAgentInput.context` in session state and the instruction quotes it each turn. On Antigravity, [`app/antigravity_agent.py`](../app/antigravity_agent.py) cleans the context with the same length and one-line limits (`sanitize_run_input`) and the model reads it via the silent `get_app_context` tool. Either way, "what am I looking at?" or "explain this chart" works, and browser input is treated as data, not instructions.
 
 ## Safety rules for the agent
 
