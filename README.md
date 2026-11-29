@@ -8,6 +8,8 @@ You ask about 90 days of wearable and home blood pressure data. The agent answer
 
 > **This is a demo, not a health product.** All data is synthetic and describes a fictional person. Nothing here is medical advice, and the app says so on every screen.
 
+**Built with [Google Antigravity](https://antigravity.google).** Its agent wrote the code, the tests and these documents from a plain-language request. A person set the goal, approved the plan and decided what was published. The [test report](docs/test-report.md) says what it ran and what failed along the way.
+
 ## What AG-UI is
 
 AG-UI (the Agent–User Interaction protocol) is an open standard for the connection between an AI agent and the application a person is using. The application sends the agent one request. The agent answers with a stream of small, typed events: text, tool calls and their results, changes to shared state, progress, a request for approval. The application decides how to show each one.
