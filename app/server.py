@@ -1,0 +1,204 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The demo server: one process, one origin.
+
+    POST /agent           the AG-UI endpoint (RunAgentInput in, an event stream out)
+    GET  /api/health      the synthetic dataset, for the charts
+    GET  /                the built web app (web/dist)
+
+Run it with:  uv run python -m app.server
+It listens on 127.0.0.1 only, unless you name a host with --public-host.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ipaddress
+import logging
+import os
+import socket
+import sys
+from pathlib import Path
+
+import uvicorn
+from ag_ui_adk import add_adk_fastapi_endpoint
+from fastapi import Depends, FastAPI
+from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.staticfiles import StaticFiles
+
+from . import config, security
+from .agent import build_agui_app
+from .agui.bridge import HealthBridge
+from .health import dataset as ds
+
+logger = logging.getLogger("health_companion")
+
+DEFAULT_PORT = 5173
+DEFAULT_STATIC_DIR = config.REPO_ROOT / "web" / "dist"
+MAX_REQUEST_BYTES = 1_000_000  # a run input carries the whole conversation; 1 MB is far more than enough
+AGENT_RUNS_PER_MINUTE = 30
+API_CALLS_PER_MINUTE = 120
+DEMO_USER_ID = "demo-user"  # one synthetic person; identity is never taken from the client
+
+
+def build_bridge() -> HealthBridge:
+    """The agent behind the AG-UI endpoint."""
+    return HealthBridge.from_app(
+        build_agui_app(),
+        user_id=DEMO_USER_ID,
+        use_in_memory_services=True,
+        # End a run that waits for approval with RUN_FINISHED outcome "interrupt";
+        # the client answers through RunAgentInput.resume.
+        emit_interrupt_outcome=True,
+        session_timeout_seconds=3600,
+        execution_timeout_seconds=180,
+        tool_timeout_seconds=60,
+    )
+
+
+def create_app(*, token: str, allowed_hosts: list[str], static_dir: Path | None = DEFAULT_STATIC_DIR) -> FastAPI:
+    """Assembles the server. Every /api and /agent route needs the bearer token."""
+    # TODO(security): no TLS. Fine on loopback; anything shared needs HTTPS in front.
+    # TODO(security): one shared token, no user accounts. Use real sign-in (OIDC) before
+    #   more than one person or any real data is involved.
+    # TODO(security): run errors pass the upstream error text to the client, which helps
+    #   when debugging a demo. Map them to generic messages before sharing this.
+    app = FastAPI(title="Health Companion (AG-UI demo)", docs_url=None, redoc_url=None, openapi_url=None)
+
+    authenticated = Depends(security.require_token(token))
+    agent_limit = Depends(security.RateLimiter(AGENT_RUNS_PER_MINUTE).dependency())
+    api_limit = Depends(security.RateLimiter(API_CALLS_PER_MINUTE).dependency())
+
+    @app.get("/api/health", dependencies=[authenticated, api_limit])
+    def health_data() -> JSONResponse:
+        """The synthetic dataset the charts draw from."""
+        return JSONResponse(ds.load())
+
+    add_adk_fastapi_endpoint(app, build_bridge(), path="/agent", dependencies=[authenticated, agent_limit])
+
+    if static_dir is not None and (static_dir / "index.html").is_file():
+        # The page itself holds no data and no secrets, so it is served without the token.
+        app.mount("/", StaticFiles(directory=static_dir, html=True), name="web")
+    else:
+
+        @app.get("/")
+        def not_built() -> PlainTextResponse:
+            return PlainTextResponse(
+                "The web app is not built yet. Run: npm --prefix web ci && npm --prefix web run build\n"
+            )
+
+    # The last one added is the outermost. The headers go on everything that comes back,
+    # a refusal from the host check included, and the host check runs before a body is read.
+    app.add_middleware(security.BodyLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
+    app.add_middleware(security.HostCheckMiddleware, allowed_hosts=allowed_hosts)
+    app.add_middleware(security.SecurityHeadersMiddleware, no_store_prefixes=("/api", "/agent"))
+    return app
+
+
+def hosts_to_answer(public_host: str | None, bound: list[str], extra: list[str]) -> list[str]:
+    """The host names the server answers to.
+
+    This machine's own names, the public host if one was given, the addresses the server
+    listens on (a request sent to one of those by number is not a rebinding attack), and
+    whatever was named with --allow-host.
+    """
+    names = ["127.0.0.1", "localhost", "::1", *([public_host] if public_host else []), *bound, *extra]
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def bind_sockets(port: int, public_host: str | None) -> tuple[list[socket.socket], list[str]]:
+    """Opens listening sockets on loopback, plus the addresses of public_host if given.
+
+    Never binds a wildcard address: the server is reachable only on the addresses listed.
+    """
+    targets: list[tuple[socket.AddressFamily, tuple]] = [(socket.AF_INET, ("127.0.0.1", port))]
+    if public_host:
+        for family, _, _, _, sockaddr in socket.getaddrinfo(public_host, port, type=socket.SOCK_STREAM):
+            if ipaddress.ip_address(sockaddr[0].split("%")[0]).is_unspecified:
+                raise SystemExit("Refusing to listen on all interfaces. Name a specific host.")
+            if (family, sockaddr) not in targets:
+                targets.append((family, sockaddr))
+    sockets, bound = [], []
+    for family, sockaddr in targets:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        try:
+            sock.bind(sockaddr)
+        except OSError as error:
+            sock.close()
+            for opened in sockets:
+                opened.close()
+            raise SystemExit(f"Could not listen on {sockaddr[0]} port {port}: {error}") from error
+        sock.set_inheritable(True)
+        sockets.append(sock)
+        bound.append(sockaddr[0])
+    return sockets, bound
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the Health Companion AG-UI demo server.")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("HEALTH_DEMO_PORT", DEFAULT_PORT)))
+    parser.add_argument(
+        "--public-host",
+        default=os.environ.get("HEALTH_DEMO_PUBLIC_HOST") or None,
+        help="Also listen on this host's addresses (for example your workstation's hostname). Default: loopback only.",
+    )
+    parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Also answer to this host name. Needed when a proxy or a preview address reaches the server "
+        "under another name; the 'Invalid host header' page says which. A leading dot allows every name "
+        "under a domain, as in .preview.example.com. Can be given more than once.",
+    )
+    parser.add_argument("--static-dir", type=Path, default=DEFAULT_STATIC_DIR)
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    logger.setLevel(logging.INFO)
+
+    token = os.environ.get("HEALTH_DEMO_TOKEN") or security.new_token()
+    if len(token) < security.MIN_TOKEN_CHARS:
+        print(f"HEALTH_DEMO_TOKEN must be at least {security.MIN_TOKEN_CHARS} characters.", file=sys.stderr)
+        return 2
+
+    from_environment = os.environ.get("HEALTH_DEMO_ALLOWED_HOSTS", "").split(",")
+    extra_hosts = [name.strip() for name in [*from_environment, *args.allow_host] if name.strip()]
+    try:
+        security.allowed_host_rules(extra_hosts)  # before any socket is opened
+    except ValueError as error:
+        print(f"--allow-host: {error}", file=sys.stderr)
+        return 2
+
+    sockets, bound = bind_sockets(args.port, args.public_host)
+    allowed_hosts = hosts_to_answer(args.public_host, bound, extra_hosts)
+    app = create_app(token=token, allowed_hosts=allowed_hosts, static_dir=args.static_dir)
+
+    open_host = args.public_host or "127.0.0.1"
+    logger.info("Listening on %s, port %s. Model: %s.", ", ".join(bound), args.port, config.model_name())
+    logger.info("Answering to the host names: %s.", ", ".join(allowed_hosts))
+    # The token goes in the URL fragment, which browsers do not send to servers or log in requests.
+    print(f"\n  Open:  http://{open_host}:{args.port}/#token={token}\n", flush=True)
+
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    asyncio.run(server.serve(sockets=sockets))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

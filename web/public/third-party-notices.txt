@@ -1,0 +1,18 @@
+Health Companion (AG-UI demo): third-party notices for the web app
+
+Icons: Material Symbols (Rounded, weight 400). Apache License 2.0.
+  https://github.com/google/material-design-icons
+  https://www.apache.org/licenses/LICENSE-2.0
+
+Font: Google Sans Flex. Copyright 2015 Google LLC. All Rights Reserved.
+  SIL Open Font License 1.1. https://scripts.sil.org/OFL
+
+Font: Google Sans Code. Copyright 2025 The Google Sans Code Project Authors
+  (github.com/googlefonts/googlesans-code).
+  SIL Open Font License 1.1. https://scripts.sil.org/OFL
+
+Libraries in the script bundle: React and React DOM (MIT), the AG-UI client
+(MIT) and the libraries it depends on. See the project's NOTICE file and the
+licence files of each package.
+
+All health data shown by this app is synthetic and describes no real person.

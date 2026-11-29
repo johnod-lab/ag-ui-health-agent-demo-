@@ -1,0 +1,281 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* The protocol inspector: a dock along the bottom listing every event, with the selected payload beside it. */
+
+.inspector {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  block-size: var(--dock);
+  border-block-start: 1px solid var(--line-strong);
+  background: var(--surface);
+
+  /* One colour per event family. A cue only: the event's type name says the same thing in words. */
+  --fam-request: var(--ink);
+  --fam-lifecycle: var(--ink-3);
+  --fam-text: var(--accent);
+  --fam-state: var(--ok);
+  --fam-activity: var(--watch);
+  --fam-custom: var(--attention);
+}
+
+.inspector__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-4);
+  border-block-end: 1px solid var(--line);
+}
+
+.inspector__head > .icon {
+  color: var(--accent);
+}
+
+.inspector__title {
+  font-size: var(--text-s);
+  font-weight: 650;
+  font-variation-settings: 'ROND' 100;
+  white-space: nowrap;
+}
+
+.inspector__meta {
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.inspector__filters {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  min-inline-size: 0;
+  padding-block: 2px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-block-size: 24px;
+  padding: 1px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-xs);
+}
+
+/* A family that is filtered out: struck through and outlined with dashes, not only dimmed. */
+.filter[aria-pressed='false'] {
+  border-style: dashed;
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.filter__dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--family);
+}
+
+.filter[aria-pressed='false'] .filter__dot {
+  background: transparent;
+  outline: 1px solid var(--ink-3);
+}
+
+.filter__count {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.filter--request,
+.event--request {
+  --family: var(--fam-request);
+}
+
+.filter--lifecycle,
+.event--lifecycle {
+  --family: var(--fam-lifecycle);
+}
+
+.filter--text,
+.event--text {
+  --family: var(--fam-text);
+}
+
+.filter--tool,
+.event--tool {
+  --family: var(--fam-tool);
+}
+
+.filter--state,
+.event--state {
+  --family: var(--fam-state);
+}
+
+.filter--activity,
+.event--activity {
+  --family: var(--fam-activity);
+}
+
+.filter--reasoning,
+.event--reasoning {
+  --family: var(--fam-reasoning);
+}
+
+.filter--custom,
+.event--custom {
+  --family: var(--fam-custom);
+}
+
+.inspector__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  min-block-size: 0;
+}
+
+.inspector__empty,
+.inspector__hint {
+  padding: var(--space-4);
+  font-size: var(--text-s);
+  color: var(--ink-3);
+}
+
+.events {
+  min-block-size: 0;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  font-variant-ligatures: no-contextual;
+  outline-offset: -2px;
+}
+
+.events__item {
+  /* Rows far outside the view are not laid out until they are scrolled to. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22px;
+}
+
+.events__item--new-run {
+  border-block-start: 1px solid var(--line-strong);
+}
+
+.event {
+  display: grid;
+  grid-template-columns: 4.6rem 1rem 12.5rem 2.2rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-block-size: 22px;
+  padding: 1px var(--space-3) 1px 9px;
+  border: 0;
+  border-inline-start: 3px solid var(--family);
+  background: transparent;
+  text-align: start;
+  outline-offset: -2px;
+}
+
+.event:hover {
+  background: var(--inset);
+}
+
+.event[aria-pressed='true'] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.event__time {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.event__direction {
+  color: var(--ink-3);
+}
+
+.event__direction .icon {
+  inline-size: 14px;
+  block-size: 14px;
+  vertical-align: -0.2em;
+}
+
+.event__type {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.event__count {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.event__summary {
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector__detail {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-block-size: 0;
+  border-inline-start: 1px solid var(--line);
+}
+
+.inspector__detail-head {
+  padding: 6px var(--space-3);
+  border-block-end: 1px solid var(--line);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.inspector__json {
+  min-block-size: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  font-size: 0.71875rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+
+@media (max-width: 1099px) {
+  .inspector__head {
+    flex-wrap: wrap;
+  }
+
+  .inspector__body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+  }
+
+  .inspector__detail {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--line);
+  }
+
+  .event {
+    grid-template-columns: 4.6rem 1rem minmax(0, max-content) 2.2rem minmax(0, 1fr);
+  }
+}

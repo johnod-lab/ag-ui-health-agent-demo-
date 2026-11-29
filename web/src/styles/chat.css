@@ -1,0 +1,529 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* The conversation: messages, tool cards and their figures, approvals, and the message box. */
+
+.chat {
+  overflow: hidden;
+}
+
+.chat__scroll {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  padding: var(--space-4);
+  /* Keep the focus ring inside the rounded panel. */
+  outline-offset: -2px;
+}
+
+.chat__blocks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-inline-size: 46rem;
+  margin-inline: auto;
+}
+
+/* First screen */
+.welcome {
+  display: grid;
+  gap: var(--space-3);
+  max-inline-size: 46rem;
+  margin-inline: auto;
+  padding-block: var(--space-2);
+}
+
+.welcome__title {
+  font-size: var(--text-xl);
+  font-weight: 700;
+  font-variation-settings: 'ROND' 100;
+  line-height: 1.25;
+}
+
+.welcome__text {
+  color: var(--ink-2);
+}
+
+.welcome__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: var(--space-2);
+}
+
+.suggestion {
+  display: grid;
+  gap: 2px;
+  inline-size: 100%;
+  block-size: 100%;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  text-align: start;
+  transition:
+    background-color 120ms,
+    border-color 120ms;
+}
+
+.suggestion:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.suggestion__prompt {
+  font-size: var(--text-s);
+  font-weight: 650;
+}
+
+.suggestion__shows {
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+/* Messages */
+.msg--user {
+  align-self: flex-end;
+  max-inline-size: 85%;
+  padding: 8px 14px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--accent);
+  color: var(--on-accent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.msg--agent {
+  overflow-wrap: anywhere;
+}
+
+.md {
+  display: grid;
+  gap: 0.6em;
+}
+
+.md ul,
+.md ol {
+  display: grid;
+  gap: 0.35em;
+  margin: 0;
+  padding-inline-start: 1.25em;
+}
+
+.md code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--inset);
+  font-size: 0.875em;
+}
+
+.md__heading {
+  font-weight: 650;
+}
+
+/* While text streams in, a block cursor follows the last line. A border, so forced colours keep it. */
+.msg--streaming .md > p:last-child::after,
+.msg--streaming .md > :is(ul, ol):last-child > li:last-child::after {
+  content: '';
+  display: inline-block;
+  block-size: 1em;
+  margin-inline-start: 3px;
+  border-inline-start: 0.45em solid var(--accent);
+  vertical-align: -0.15em;
+}
+
+/* The model's thought summary, closed by default */
+.thinking {
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-m);
+  font-size: var(--text-s);
+  color: var(--ink-2);
+}
+
+.thinking__summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-m);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.thinking .md {
+  padding: 2px var(--space-3) var(--space-3);
+}
+
+/* Tool cards and the activity card */
+.tool,
+.activity {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--paper);
+}
+
+.tool--approval {
+  border-color: var(--watch);
+  border-inline-start-width: 3px;
+  background: var(--watch-soft);
+}
+
+.tool__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--space-2);
+}
+
+.tool__title {
+  flex: 1;
+  min-inline-size: 8rem;
+  font-size: var(--text-s);
+  font-weight: 650;
+}
+
+.tool__subtitle {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+.tool__pending {
+  font-size: var(--text-s);
+  color: var(--ink-3);
+}
+
+/* A tool card folded to its header line. The chevron turns when it is open. */
+.tool__fold > .tool__head {
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  list-style: none;
+}
+
+.tool__fold > .tool__head::-webkit-details-marker {
+  display: none;
+}
+
+.tool__chevron {
+  color: var(--ink-3);
+}
+
+.tool__fold[open] .tool__chevron {
+  rotate: 90deg;
+}
+
+.tool__fold-body {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+}
+
+.scan {
+  display: grid;
+  gap: 2px;
+}
+
+.scan__row {
+  display: grid;
+  grid-template-columns: auto minmax(5.5rem, max-content) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 5px var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  font-size: var(--text-s);
+}
+
+.scan__icon {
+  color: var(--ink-3);
+}
+
+.scan__icon--watch {
+  color: var(--watch);
+}
+
+.scan__icon--ok {
+  color: var(--ok);
+}
+
+.scan__label {
+  font-weight: 650;
+}
+
+.scan__headline {
+  min-inline-size: 0;
+  color: var(--ink-2);
+}
+
+.working {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-s);
+  color: var(--ink-3);
+}
+
+/* Figures inside tool cards */
+.figure {
+  display: grid;
+  gap: 6px;
+}
+
+.figure__caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.figure__note {
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.stage--deep {
+  fill: var(--stage-deep);
+  background: var(--stage-deep);
+}
+
+.stage--rem {
+  fill: var(--stage-rem);
+  background: var(--stage-rem);
+}
+
+.stage--light {
+  fill: var(--stage-light);
+  background: var(--stage-light);
+}
+
+.stage--awake {
+  fill: var(--stage-awake);
+  background: var(--stage-awake);
+}
+
+.findings {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.finding {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  padding: var(--space-2) 10px;
+  border: 1px solid var(--line);
+  border-inline-start-width: 3px;
+  border-radius: var(--radius-s);
+  background: var(--surface);
+}
+
+.finding--attention {
+  border-inline-start-color: var(--attention);
+}
+
+.finding--watch {
+  border-inline-start-color: var(--watch);
+}
+
+.finding--info {
+  border-inline-start-color: var(--ok);
+}
+
+.finding__title {
+  font-size: var(--text-s);
+  font-weight: 650;
+}
+
+.finding__summary {
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.compare {
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-s);
+}
+
+.gauge {
+  inline-size: 100%;
+  max-inline-size: 20rem;
+}
+
+.gauge__track {
+  stroke: var(--line-strong);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.gauge__zero {
+  stroke: var(--ink-3);
+  stroke-width: 1.5;
+}
+
+.gauge__marker {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.doses {
+  inline-size: 100%;
+  max-inline-size: 26rem;
+}
+
+.dose--taken {
+  fill: var(--accent);
+}
+
+/* A missed dose is a cross, a taken one a dot: the shape differs, not only the colour. */
+.dose--missed line {
+  stroke: var(--attention);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+@media (forced-colors: active) {
+  .stage--deep,
+  .stage--rem,
+  .stage--light,
+  .stage--awake {
+    stroke: Canvas;
+    stroke-width: 1;
+  }
+
+  .dose--taken,
+  .gauge__marker {
+    fill: CanvasText;
+  }
+
+  .dose--missed line,
+  .gauge__track,
+  .gauge__zero {
+    stroke: CanvasText;
+  }
+}
+
+/* Approval */
+.approval {
+  display: grid;
+  gap: 10px;
+}
+
+.approval__question {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-weight: 650;
+}
+
+.approval__question .icon {
+  color: var(--watch);
+}
+
+.approval__form {
+  display: grid;
+  gap: 10px;
+}
+
+.approval__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Quick prompts above the message box */
+.chips {
+  display: flex;
+  gap: 6px;
+  padding: var(--space-2) var(--space-4) 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.chip-button {
+  min-block-size: 28px;
+  padding: 3px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.chip-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.chip-button:disabled {
+  opacity: 0.55;
+}
+
+/* Message box */
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-4) 0;
+  padding: 6px 6px 6px var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
+  background: var(--surface);
+}
+
+.composer:focus-within {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.composer__input {
+  /* Grows with what is typed, up to ten lines, then scrolls. */
+  field-sizing: content;
+  flex: 1;
+  inline-size: 100%;
+  block-size: auto;
+  min-block-size: 1lh;
+  max-block-size: 10lh;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  line-height: 1.45;
+  resize: none;
+}
+
+/* The box itself shows the focus ring (see .composer:focus-within). */
+.composer__input:focus-visible {
+  outline: none;
+}
+
+.composer__input::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+
+.composer__hint {
+  padding: 6px var(--space-4) 10px;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  text-align: center;
+}

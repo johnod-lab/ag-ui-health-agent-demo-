@@ -1,0 +1,231 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * Design tokens.
+ *
+ * Each colour is defined once per scheme as a raw value, then combined into the
+ * token the rest of the CSS uses. The page follows the system colour scheme.
+ * The header toggle overrides it by changing <meta name="color-scheme">, which
+ * the rules at the end of this file map back to the color-scheme property.
+ *
+ * Text colours are chosen for at least 4.5:1 contrast on the surfaces they are
+ * used on; control borders (--line-strong) for at least 3:1.
+ */
+:root {
+  /* Raw colours: light scheme. Warm paper, deep teal accent. */
+  --paper-light: #f6f3ee;
+  --surface-light: #fffdf9;
+  --inset-light: #efeae1;
+  --ink-light: #1c2321;
+  --ink-2-light: #4a5552;
+  --ink-3-light: #5c6964;
+  --line-light: #ddd6ca;
+  --line-strong-light: #7f8985;
+  --accent-light: #0b6b62;
+  --on-accent-light: #ffffff;
+  --ok-light: #1c7448;
+  --watch-light: #855400;
+  --attention-light: #b3261e;
+  --stage-deep-light: #0b5563;
+  --stage-rem-light: #3d8ea0;
+  --stage-light-light: #a6d0d4;
+  --stage-awake-light: #d99a2b;
+  --fam-tool-light: #1f5fa8;
+  --fam-reasoning-light: #8a3d7a;
+
+  /* Raw colours: dark scheme. */
+  --paper-dark: #101413;
+  --surface-dark: #181e1c;
+  --inset-dark: #212926;
+  --ink-dark: #e9edea;
+  --ink-2-dark: #b7c0bc;
+  --ink-3-dark: #98a39e;
+  --line-dark: #2e3835;
+  --line-strong-dark: #6d7974;
+  --accent-dark: #63d2c4;
+  --on-accent-dark: #052824;
+  --ok-dark: #72d39b;
+  --watch-dark: #f0b556;
+  --attention-dark: #ff8f85;
+  --stage-deep-dark: #2f8f9b;
+  --stage-rem-dark: #5cb6c2;
+  --stage-light-dark: #b3e0e2;
+  --stage-awake-dark: #f0b556;
+  --fam-tool-dark: #7fb2f0;
+  --fam-reasoning-dark: #e39bd3;
+
+  /* Tokens. Light values first; the two blocks below switch them for dark. */
+  --paper: var(--paper-light);
+  --surface: var(--surface-light);
+  --inset: var(--inset-light);
+  --ink: var(--ink-light);
+  --ink-2: var(--ink-2-light);
+  --ink-3: var(--ink-3-light);
+  --line: var(--line-light);
+  --line-strong: var(--line-strong-light);
+  --accent: var(--accent-light);
+  --on-accent: var(--on-accent-light);
+  --ok: var(--ok-light);
+  --watch: var(--watch-light);
+  --attention: var(--attention-light);
+  --stage-deep: var(--stage-deep-light);
+  --stage-rem: var(--stage-rem-light);
+  --stage-light: var(--stage-light-light);
+  --stage-awake: var(--stage-awake-light);
+  --fam-tool: var(--fam-tool-light);
+  --fam-reasoning: var(--fam-reasoning-light);
+
+  /* Fallback for browsers without light-dark(): follow the system setting. */
+  @media (prefers-color-scheme: dark) {
+    --paper: var(--paper-dark);
+    --surface: var(--surface-dark);
+    --inset: var(--inset-dark);
+    --ink: var(--ink-dark);
+    --ink-2: var(--ink-2-dark);
+    --ink-3: var(--ink-3-dark);
+    --line: var(--line-dark);
+    --line-strong: var(--line-strong-dark);
+    --accent: var(--accent-dark);
+    --on-accent: var(--on-accent-dark);
+    --ok: var(--ok-dark);
+    --watch: var(--watch-dark);
+    --attention: var(--attention-dark);
+    --stage-deep: var(--stage-deep-dark);
+    --stage-rem: var(--stage-rem-dark);
+    --stage-light: var(--stage-light-dark);
+    --stage-awake: var(--stage-awake-dark);
+    --fam-tool: var(--fam-tool-dark);
+    --fam-reasoning: var(--fam-reasoning-dark);
+  }
+
+  /* light-dark() follows the color-scheme property, so it also follows the header toggle. */
+  @supports (color: light-dark(white, black)) {
+    --paper: light-dark(var(--paper-light), var(--paper-dark));
+    --surface: light-dark(var(--surface-light), var(--surface-dark));
+    --inset: light-dark(var(--inset-light), var(--inset-dark));
+    --ink: light-dark(var(--ink-light), var(--ink-dark));
+    --ink-2: light-dark(var(--ink-2-light), var(--ink-2-dark));
+    --ink-3: light-dark(var(--ink-3-light), var(--ink-3-dark));
+    --line: light-dark(var(--line-light), var(--line-dark));
+    --line-strong: light-dark(var(--line-strong-light), var(--line-strong-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --on-accent: light-dark(var(--on-accent-light), var(--on-accent-dark));
+    --ok: light-dark(var(--ok-light), var(--ok-dark));
+    --watch: light-dark(var(--watch-light), var(--watch-dark));
+    --attention: light-dark(var(--attention-light), var(--attention-dark));
+    --stage-deep: light-dark(var(--stage-deep-light), var(--stage-deep-dark));
+    --stage-rem: light-dark(var(--stage-rem-light), var(--stage-rem-dark));
+    --stage-light: light-dark(var(--stage-light-light), var(--stage-light-dark));
+    --stage-awake: light-dark(var(--stage-awake-light), var(--stage-awake-dark));
+    --fam-tool: light-dark(var(--fam-tool-light), var(--fam-tool-dark));
+    --fam-reasoning: light-dark(var(--fam-reasoning-light), var(--fam-reasoning-dark));
+  }
+
+  /* Tints, mixed in oklab so they stay in gamut and keep their hue. */
+  --accent-soft: color-mix(in oklab, var(--accent) 12%, var(--surface));
+  --ok-soft: color-mix(in oklab, var(--ok) 12%, var(--surface));
+  --watch-soft: color-mix(in oklab, var(--watch) 13%, var(--surface));
+  --attention-soft: color-mix(in oklab, var(--attention) 11%, var(--surface));
+  --band: color-mix(in oklab, var(--accent) 16%, transparent);
+
+  /* Type */
+  --font-sans: 'Google Sans Flex Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'Google Sans Code Variable', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --text-xs: 0.75rem;
+  --text-s: 0.8125rem;
+  --text-m: 0.9375rem;
+  --text-l: 1.0625rem;
+  --text-xl: 1.375rem;
+
+  /* Shape and space */
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 16px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-2: 0 10px 30px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.1);
+
+  /* Height of the protocol inspector when it is open (set on .app). */
+  --dock: 0px;
+
+  /* The page supports both schemes and follows the system by default. */
+  color-scheme: light dark;
+
+  /* The header toggle pins a scheme by rewriting the <meta> tag. Map it back to the property. */
+  &:has(> head > meta[name='color-scheme'][content='dark']) {
+    color-scheme: dark;
+  }
+
+  &:has(> head > meta[name='color-scheme'][content='light']) {
+    color-scheme: light;
+  }
+}
+
+/*
+ * Browsers without light-dark() cannot follow a pinned scheme through the
+ * property alone, so repeat the pinned values for them.
+ */
+@supports not (color: light-dark(white, black)) {
+  :root:has(> head > meta[name='color-scheme'][content='dark']) {
+    --paper: var(--paper-dark);
+    --surface: var(--surface-dark);
+    --inset: var(--inset-dark);
+    --ink: var(--ink-dark);
+    --ink-2: var(--ink-2-dark);
+    --ink-3: var(--ink-3-dark);
+    --line: var(--line-dark);
+    --line-strong: var(--line-strong-dark);
+    --accent: var(--accent-dark);
+    --on-accent: var(--on-accent-dark);
+    --ok: var(--ok-dark);
+    --watch: var(--watch-dark);
+    --attention: var(--attention-dark);
+    --stage-deep: var(--stage-deep-dark);
+    --stage-rem: var(--stage-rem-dark);
+    --stage-light: var(--stage-light-dark);
+    --stage-awake: var(--stage-awake-dark);
+    --fam-tool: var(--fam-tool-dark);
+    --fam-reasoning: var(--fam-reasoning-dark);
+  }
+
+  :root:has(> head > meta[name='color-scheme'][content='light']) {
+    --paper: var(--paper-light);
+    --surface: var(--surface-light);
+    --inset: var(--inset-light);
+    --ink: var(--ink-light);
+    --ink-2: var(--ink-2-light);
+    --ink-3: var(--ink-3-light);
+    --line: var(--line-light);
+    --line-strong: var(--line-strong-light);
+    --accent: var(--accent-light);
+    --on-accent: var(--on-accent-light);
+    --ok: var(--ok-light);
+    --watch: var(--watch-light);
+    --attention: var(--attention-light);
+    --stage-deep: var(--stage-deep-light);
+    --stage-rem: var(--stage-rem-light);
+    --stage-light: var(--stage-light-light);
+    --stage-awake: var(--stage-awake-light);
+    --fam-tool: var(--fam-tool-light);
+    --fam-reasoning: var(--fam-reasoning-light);
+  }
+}
