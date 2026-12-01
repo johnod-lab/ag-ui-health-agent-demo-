@@ -1,5 +1,7 @@
 # Health Companion
 
+> **Companion blog post:** Read the full walkthrough on Medium (Google Cloud): [Beyond the Chat Box: Building a Health App on AG-UI with ADK and Google Antigravity](https://medium.com/google-cloud/beyond-the-chat-box-building-a-health-app-on-ag-ui-with-adk-and-google-antigravity-d25052cfa6ed)
+
 A personal health monitoring demo built to show the [AG-UI protocol](https://docs.ag-ui.com/introduction): the open, event-based protocol that connects an AI agent to the application a person is using.
 
 You ask about 90 days of wearable and home blood pressure data. The agent answers in streaming text, draws its tool results as charts, points the main chart at what it is describing, fills a weekly plan you can edit, asks before it changes a goal, and raises alerts. A protocol inspector shows every event as it crosses the wire.
