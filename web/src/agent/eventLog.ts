@@ -23,6 +23,8 @@
  * readable; the row keeps the combined text.
  */
 
+import { formatProvenanceLine, MCP_PROVENANCE_EVENT, readProvenance } from './provenance';
+
 export type Family = 'request' | 'lifecycle' | 'text' | 'tool' | 'state' | 'activity' | 'reasoning' | 'custom';
 
 export const FAMILIES: Array<{ id: Family; label: string }> = [
@@ -122,8 +124,15 @@ export function summarize(event: Record<string, unknown>): string {
       return `${String(event.activityType ?? '')}: ${clip(event.content, 70)}`;
     case 'ACTIVITY_DELTA':
       return `${String(event.activityType ?? '')}: ${paths(event.patch)}`;
-    case 'CUSTOM':
+    case 'CUSTOM': {
+      if (event.name === MCP_PROVENANCE_EVENT) {
+        const prov = readProvenance(event.value);
+        if (prov) {
+          return `${MCP_PROVENANCE_EVENT}: ${formatProvenanceLine(prov)}`;
+        }
+      }
       return `${String(event.name ?? '')}: ${clip(event.value, 70)}`;
+    }
     default:
       return '';
   }

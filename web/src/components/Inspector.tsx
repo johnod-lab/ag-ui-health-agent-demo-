@@ -17,6 +17,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { countByFamily, FAMILIES, type Family, type LogEntry } from '../agent/eventLog';
+import type { ToolProvenance } from '../agent/provenance';
 import { formatNumber } from '../lib/format';
 import { Icon } from './Icon';
 
@@ -34,6 +35,7 @@ function prettyPayload(payload: unknown): string {
 interface InspectorProps {
   log: LogEntry[];
   threadId: string;
+  provenance: Record<string, ToolProvenance>;
   onClear: () => void;
   onClose: () => void;
 }
@@ -43,7 +45,7 @@ interface InspectorProps {
  * run input it sends, in order. Streaming deltas for the same message or tool
  * call are folded into one row with a count.
  */
-export function Inspector({ log, threadId, onClear, onClose }: InspectorProps) {
+export function Inspector({ log, threadId, provenance, onClear, onClose }: InspectorProps) {
   const [hidden, setHidden] = useState<ReadonlySet<Family>>(new Set());
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const scroller = useRef<HTMLOListElement>(null);
@@ -53,6 +55,7 @@ export function Inspector({ log, threadId, onClear, onClose }: InspectorProps) {
   const visible = useMemo(() => log.filter((entry) => !hidden.has(entry.family)), [log, hidden]);
   const selected = selectedSeq === null ? null : (log.find((entry) => entry.seq === selectedSeq) ?? null);
   const total = Object.values(totals).reduce((sum, count) => sum + count, 0);
+  const mcpCalls = useMemo(() => Object.values(provenance), [provenance]);
 
   // Follow new events, unless the reader has scrolled up to look at earlier ones.
   // Only a change in the rows moves the list: selecting a row must leave it where it is.
@@ -86,6 +89,11 @@ export function Inspector({ log, threadId, onClear, onClose }: InspectorProps) {
         <p className="inspector__meta">
           {formatNumber(total)} {total === 1 ? 'event' : 'events'} · thread <code>{threadId.slice(0, 8)}</code>
         </p>
+        {mcpCalls.length > 0 && (
+          <span className="ptag ptag--mcp">
+            MCP · {mcpCalls[mcpCalls.length - 1].store} · {formatNumber(mcpCalls.length)} {mcpCalls.length === 1 ? 'call' : 'calls'}
+          </span>
+        )}
         <div className="inspector__filters" role="group" aria-label="Event families shown">
           {FAMILIES.map((family) => (
             <button

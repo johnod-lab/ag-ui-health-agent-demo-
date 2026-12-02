@@ -56,7 +56,7 @@ from ag_ui_antigravity import (
     experimental_interrupt,
     experimental_set_state,
 )
-from ag_ui_antigravity.ui_bridge import _CURRENT_BRIDGE
+from ag_ui_antigravity.ui_bridge import _CURRENT_BRIDGE, _CURRENT_TOOL_CALL_ID
 from google.antigravity import CapabilitiesConfig
 from google.antigravity import types as ag_types
 
@@ -112,8 +112,8 @@ async def check_health_domain(domain: DomainName, days: int) -> dict:
     """
     bridge = _CURRENT_BRIDGE.get()
     if bridge is None:
-        return tools.run_domain_check(domain, days)
-    return tools.run_domain_check(
+        return await tools.run_domain_check_async(domain, days)
+    return await tools.run_domain_check_async(
         domain,
         days,
         memo=_bridge_memo(bridge),
@@ -127,6 +127,7 @@ async def check_health_domain(domain: DomainName, days: int) -> dict:
         ),
         step_context=lambda name: _bridge_step(bridge, name),
         emit_custom=lambda name, value: bridge.emit(CustomEvent(type=EventType.CUSTOM, name=name, value=value)),
+        tool_call_id=_CURRENT_TOOL_CALL_ID.get(),
     )
 
 

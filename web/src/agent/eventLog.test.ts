@@ -62,6 +62,13 @@ describe('summarize', () => {
     expect(summarize({ type: 'TOOL_CALL_START', toolCallName: 'check_health_domain' })).toBe('check_health_domain');
     expect(summarize({ type: 'STEP_STARTED', stepName: 'check:sleep' })).toBe('check:sleep');
     expect(summarize({ type: 'CUSTOM', name: 'health.alert', value: { id: 'sleep.short_stretch.2026-11-09' } })).toContain('health.alert: ');
+    expect(
+      summarize({
+        type: 'CUSTOM',
+        name: 'mcp.tool_provenance',
+        value: { toolCallId: 'c1', tool: 'get_sleep_nights', store: 'sqlite-fhir', rowsRead: 98, latencyMs: 11.4, readOnly: true },
+      }),
+    ).toBe('mcp.tool_provenance: sqlite-fhir · get_sleep_nights · 98 rows · 11 ms · read-only');
     expect(summarize({ type: 'TOOL_CALL_RESULT', content: 'x'.repeat(500) }).length).toBeLessThanOrEqual(96);
   });
 });

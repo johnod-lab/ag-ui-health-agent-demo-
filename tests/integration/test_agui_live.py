@@ -87,6 +87,26 @@ async def test_a_question_streams_text_and_shows_a_real_tool_result(http):
             assert call["result"] == analysis.sleep_nights(call["args"]["days"])
         elif call["name"] == "get_metric_series":
             assert call["result"] == analysis.series(call["args"]["metric"], call["args"]["days"])
+        if call["name"] in {
+            "get_health_overview",
+            "get_metric_series",
+            "get_sleep_nights",
+            "summarize_metric",
+            "check_health_domain",
+            "compare_metrics",
+            "get_medication_log",
+        }:
+            own = events_between_end_and_result(events, call["id"])
+            prov = [
+                e["value"]
+                for e in own
+                if e["type"] == "CUSTOM"
+                and e["name"] == "mcp.tool_provenance"
+                and e["value"].get("toolCallId") == call["id"]
+            ]
+            assert len(prov) == 1, f"expected one mcp.tool_provenance event for {call['name']}, got {prov}"
+            assert prov[0]["readOnly"] is True and prov[0]["syntheticOnly"] is True
+            assert prov[0]["latencyMs"] > 0 and prov[0]["rowsRead"] > 0
     snapshots = of_type(events, "STATE_SNAPSHOT")
     if BACKEND == "adk":
         assert snapshots, "the ADK bridge sends a state snapshot at the end of every run"

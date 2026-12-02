@@ -60,6 +60,7 @@ from ag_ui.core import (
 logger = logging.getLogger(__name__)
 
 _current: contextvars.ContextVar[SideChannel | None] = contextvars.ContextVar("agui_side_channel", default=None)
+_current_call_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("agui_tool_call_id", default=None)
 
 
 class SideChannel:
@@ -155,10 +156,17 @@ class SideChannel:
 def bind(channel: SideChannel | None) -> None:
     """Makes a channel the current one for this context and the tasks it starts."""
     _current.set(channel)
+    if channel is None:
+        _current_call_id.set(None)
 
 
 def current() -> SideChannel | None:
     return _current.get()
+
+
+def current_call_id() -> str | None:
+    """The tool_call_id of the currently executing ADK tool call, if noted."""
+    return _current_call_id.get()
 
 
 def note_call(tool_call_id: str | None, name: str, args: dict[str, Any]) -> bool:
@@ -166,6 +174,7 @@ def note_call(tool_call_id: str | None, name: str, args: dict[str, Any]) -> bool
     channel = current()
     if channel is None or not tool_call_id:
         return False
+    _current_call_id.set(tool_call_id)
     channel.note_call(tool_call_id, name, args)
     return True
 

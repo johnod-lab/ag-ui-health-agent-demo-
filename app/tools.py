@@ -25,15 +25,20 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, Literal
 
+from ag_ui.core import CustomEvent, EventType
+from ag_ui_antigravity.ui_bridge import _CURRENT_BRIDGE, _CURRENT_TOOL_CALL_ID
 from google.adk.tools import ToolContext
 from pydantic import BaseModel, Field
 
 from .agui import side_channel
 from .health import analysis
 from .health import dataset as ds
+from .mcp import MCP_PROVENANCE_EVENT
+from .mcp import client as mcp_client
 
 MetricName = Literal[
     "steps",
@@ -77,12 +82,52 @@ def _clean(text: Any, limit: int) -> str:
     return " ".join(str(text).split())[:limit].strip()
 
 
-# --- Read tools --------------------------------------------------------------
+# --- Read tools (governed MCP by default, or local analysis with --data-source local) ---
+
+
+def _emit_provenance(
+    provenance: dict[str, Any],
+    *,
+    tool_call_id: str | None = None,
+    emit_custom: Any = None,
+) -> None:
+    """Emits a typed AG-UI `mcp.tool_provenance` custom event on whichever backend is active."""
+    if emit_custom is not None:
+        payload = {**provenance, **({"toolCallId": tool_call_id} if tool_call_id else {})}
+        emit_custom(MCP_PROVENANCE_EVENT, payload)
+        return
+    channel = side_channel.current()
+    if channel is not None:
+        call_id = tool_call_id or side_channel.current_call_id()
+        payload = {**provenance, **({"toolCallId": call_id} if call_id else {})}
+        side_channel.custom(MCP_PROVENANCE_EVENT, payload, tool_call_id=call_id)
+        return
+    bridge = _CURRENT_BRIDGE.get()
+    if bridge is not None:
+        call_id = tool_call_id or _CURRENT_TOOL_CALL_ID.get()
+        payload = {**provenance, **({"toolCallId": call_id} if call_id else {})}
+        bridge.emit(CustomEvent(type=EventType.CUSTOM, name=MCP_PROVENANCE_EVENT, value=payload))
+
+
+async def _read_via_source(
+    tool_name: str,
+    arguments: dict[str, Any],
+    local_fn: Callable[[], dict],
+    *,
+    tool_call_id: str | None = None,
+    emit_custom: Any = None,
+) -> dict:
+    """Routes a read tool through the active MCP server (default) or local JSON analysis."""
+    if mcp_client.active_data_source() == "local":
+        return local_fn()
+    result = await mcp_client.ensure_client().call_tool(tool_name, arguments)
+    _emit_provenance(result.provenance, tool_call_id=tool_call_id, emit_custom=emit_custom)
+    return result.data
 
 
 async def get_health_overview() -> dict:
     """Returns where things stand now: the last 7 days of each main measure against the user's usual level, goal progress and doses taken."""
-    return analysis.overview()
+    return await _read_via_source("get_health_overview", {}, analysis.overview)
 
 
 async def get_metric_series(metric: MetricName, days: int) -> dict:
@@ -93,7 +138,11 @@ async def get_metric_series(metric: MetricName, days: int) -> dict:
         days: How many of the most recent days to return (1 to 90).
     """
     try:
-        return analysis.series(metric, days)
+        return await _read_via_source(
+            "get_metric_series",
+            {"metric": metric, "days": days},
+            lambda: analysis.series(metric, days),
+        )
     except ValueError as error:
         return _fail(str(error))
 
@@ -104,7 +153,7 @@ async def get_sleep_nights(days: int) -> dict:
     Args:
         days: How many of the most recent nights to return (1 to 90).
     """
-    return analysis.sleep_nights(days)
+    return await _read_via_source("get_sleep_nights", {"days": days}, lambda: analysis.sleep_nights(days))
 
 
 async def summarize_metric(metric: MetricName, start_date: str, end_date: str) -> dict:
@@ -116,7 +165,11 @@ async def summarize_metric(metric: MetricName, start_date: str, end_date: str) -
         end_date: Last day, as YYYY-MM-DD.
     """
     try:
-        return analysis.summarize_metric(metric, ds.parse_date(start_date), ds.parse_date(end_date))
+        return await _read_via_source(
+            "summarize_metric",
+            {"metric": metric, "start_date": start_date, "end_date": end_date},
+            lambda: analysis.summarize_metric(metric, ds.parse_date(start_date), ds.parse_date(end_date)),
+        )
     except ValueError as error:
         return _fail(str(error))
 
@@ -131,7 +184,7 @@ def run_domain_check(
     step_context: Any = None,
     emit_custom: Any = None,
 ) -> dict:
-    """Checks one health area and emits progress, step and alert events through the given callbacks."""
+    """Synchronous local-analysis domain check with progress, step and alert callbacks."""
     if domain not in analysis.DOMAINS:
         return _fail(f"Unknown domain {domain!r}. Choose one of: {', '.join(analysis.DOMAINS)}.")
     days = ds.clamp_days(max(7, int(days)))
@@ -192,6 +245,93 @@ def run_domain_check(
     return result
 
 
+async def run_domain_check_async(
+    domain: str,
+    days: int,
+    *,
+    memo: dict[str, Any] | None = None,
+    emit_activity_snapshot: Any = None,
+    emit_activity_delta: Any = None,
+    step_context: Any = None,
+    emit_custom: Any = None,
+    tool_call_id: str | None = None,
+) -> dict:
+    """Checks one health area (via MCP or local analysis) and emits progress, step, provenance and alert events."""
+    if domain not in analysis.DOMAINS:
+        return _fail(f"Unknown domain {domain!r}. Choose one of: {', '.join(analysis.DOMAINS)}.")
+    days = ds.clamp_days(max(7, int(days)))
+
+    scan = None
+    index = 0
+    if memo is not None and emit_activity_snapshot is not None and emit_activity_delta is not None:
+        scan = memo.setdefault("scan", {"message_id": f"scan-{uuid.uuid4().hex[:12]}", "rows": 0})
+        index = scan["rows"]
+        scan["rows"] += 1
+        row = {
+            "domain": domain,
+            "label": analysis.DOMAIN_LABELS[domain],
+            "status": "running",
+            "needs_attention": 0,
+            "headline": "",
+        }
+        if index == 0:
+            emit_activity_snapshot(
+                scan["message_id"],
+                SCAN_ACTIVITY_TYPE,
+                {"title": "Health check", "days": days, "checks": [row]},
+            )
+        else:
+            emit_activity_delta(
+                scan["message_id"],
+                SCAN_ACTIVITY_TYPE,
+                [{"op": "add", "path": "/checks/-", "value": row}],
+            )
+
+    if step_context is not None:
+        with step_context(f"check:{domain}"):
+            result = await _read_via_source(
+                "check_health_domain",
+                {"domain": domain, "days": days},
+                lambda: analysis.check_domain(domain, days),
+                tool_call_id=tool_call_id,
+                emit_custom=emit_custom,
+            )
+    else:
+        result = await _read_via_source(
+            "check_health_domain",
+            {"domain": domain, "days": days},
+            lambda: analysis.check_domain(domain, days),
+            tool_call_id=tool_call_id,
+            emit_custom=emit_custom,
+        )
+
+    if result.get("status") == "error":
+        return result
+
+    notable = [f for f in result["findings"] if f["severity"] != "info"]
+    if scan is not None and emit_activity_delta is not None:
+        headline = (notable or result["findings"])[0]["title"]
+        emit_activity_delta(
+            scan["message_id"],
+            SCAN_ACTIVITY_TYPE,
+            [
+                {"op": "replace", "path": f"/checks/{index}/status", "value": "done"},
+                {"op": "replace", "path": f"/checks/{index}/needs_attention", "value": len(notable)},
+                {"op": "replace", "path": f"/checks/{index}/headline", "value": headline},
+            ],
+        )
+    if emit_custom is not None:
+        for finding in notable:
+            emit_custom(
+                ALERT_EVENT,
+                {
+                    key: finding[key]
+                    for key in ("id", "domain", "severity", "title", "summary", "start_date", "end_date", "metric")
+                },
+            )
+    return result
+
+
 async def check_health_domain(domain: DomainName, days: int, tool_context: ToolContext) -> dict:
     """Checks one area of the user's data for changes from their usual levels and returns the findings with dates and evidence.
 
@@ -202,8 +342,8 @@ async def check_health_domain(domain: DomainName, days: int, tool_context: ToolC
     call_id = tool_context.function_call_id
     channel = side_channel.current()
     if channel is None:
-        return run_domain_check(domain, days)
-    return run_domain_check(
+        return await run_domain_check_async(domain, days, tool_call_id=call_id)
+    return await run_domain_check_async(
         domain,
         days,
         memo=channel.memo,
@@ -215,6 +355,7 @@ async def check_health_domain(domain: DomainName, days: int, tool_context: ToolC
         ),
         step_context=lambda name: side_channel.step(name, tool_call_id=call_id),
         emit_custom=lambda name, value: side_channel.custom(name, value, tool_call_id=call_id),
+        tool_call_id=call_id,
     )
 
 
@@ -228,7 +369,11 @@ async def compare_metrics(metric_a: MetricName, metric_b: MetricName, days: int,
         lag_days: Read metric_b this many days after metric_a (0 to 7). Use 0 for the same day, 1 to compare a night's sleep with the next day.
     """
     try:
-        return analysis.correlate(metric_a, metric_b, max(14, int(days)), int(lag_days))
+        return await _read_via_source(
+            "compare_metrics",
+            {"metric_a": metric_a, "metric_b": metric_b, "days": max(14, int(days)), "lag_days": int(lag_days)},
+            lambda: analysis.correlate(metric_a, metric_b, max(14, int(days)), int(lag_days)),
+        )
     except ValueError as error:
         return _fail(str(error))
 
@@ -239,7 +384,7 @@ async def get_medication_log(days: int) -> dict:
     Args:
         days: How many of the most recent days to return (1 to 90).
     """
-    return analysis.medication_log(days)
+    return await _read_via_source("get_medication_log", {"days": days}, lambda: analysis.medication_log(days))
 
 
 # --- Shared state: the weekly plan ------------------------------------------

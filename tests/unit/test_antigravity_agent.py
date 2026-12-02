@@ -161,16 +161,24 @@ async def test_antigravity_check_health_domain_emits_progress_step_and_alerts_on
     assert [e.type.value for e in events] == [
         "ACTIVITY_SNAPSHOT",
         "STEP_STARTED",
+        "CUSTOM",
         "STEP_FINISHED",
         "ACTIVITY_DELTA",
         "CUSTOM",
         "ACTIVITY_DELTA",
         "STEP_STARTED",
+        "CUSTOM",
         "STEP_FINISHED",
         "ACTIVITY_DELTA",
         "CUSTOM",
     ]
-    assert events[0].message_id == events[5].message_id
+    assert events[0].message_id == events[6].message_id
+    assert [e.name for e in events if e.type.value == "CUSTOM"] == [
+        "mcp.tool_provenance",
+        "health.alert",
+        "mcp.tool_provenance",
+        "health.alert",
+    ]
 
 
 async def test_antigravity_set_week_plan_emits_snapshot_and_keeps_user_ticks():

@@ -48,11 +48,16 @@ from .agent import build_agui_app
 from .agui.bridge import HealthBridge
 from .antigravity_agent import build_antigravity_agent
 from .health import dataset as ds
+from .mcp import client as mcp_client
 
 logger = logging.getLogger("health_companion")
 
 BACKENDS = ("adk", "antigravity")
 DEFAULT_BACKEND = "adk"
+DATA_SOURCES = mcp_client.DATA_SOURCES
+DEFAULT_DATA_SOURCE = mcp_client.DEFAULT_DATA_SOURCE
+MCP_STORES = mcp_client.MCP_STORES
+DEFAULT_MCP_STORE = mcp_client.DEFAULT_MCP_STORE
 DEFAULT_PORT = 5173
 DEFAULT_STATIC_DIR = config.REPO_ROOT / "web" / "dist"
 MAX_REQUEST_BYTES = 1_000_000  # a run input carries the whole conversation; 1 MB is far more than enough
@@ -67,6 +72,16 @@ def resolve_backend(value: str | None = None) -> str:
     if chosen not in BACKENDS:
         raise ValueError(f"Unknown backend {chosen!r}. Choose one of: {', '.join(BACKENDS)}.")
     return chosen
+
+
+def resolve_data_source(value: str | None = None) -> str:
+    """Returns where read tools and /api/health fetch data: 'mcp' (default) or 'local'."""
+    return mcp_client.resolve_data_source(value)
+
+
+def resolve_mcp_store(value: str | None = None) -> str:
+    """Returns which governed store the MCP server queries: 'sqlite' (default) or 'bigquery'."""
+    return mcp_client.resolve_mcp_store(value)
 
 
 def build_bridge() -> HealthBridge:
@@ -90,6 +105,10 @@ def create_app(
     allowed_hosts: list[str],
     static_dir: Path | None = DEFAULT_STATIC_DIR,
     backend: str | None = None,
+    data_source: str | None = None,
+    mcp_store: str | None = None,
+    mcp_url: str | None = None,
+    sqlite_path: Path | None = None,
 ) -> FastAPI:
     """Assembles the server. Every /api and /agent route needs the bearer token."""
     # TODO(security): no TLS. Fine on loopback; anything shared needs HTTPS in front.
@@ -98,13 +117,28 @@ def create_app(
     # TODO(security): run errors pass the upstream error text to the client, which helps
     #   when debugging a demo. Map them to generic messages before sharing this.
     chosen_backend = resolve_backend(backend)
+    chosen_data_source = resolve_data_source(data_source)
+    chosen_mcp_store = resolve_mcp_store(mcp_store)
+    chosen_mcp_url = (mcp_url if mcp_url is not None else os.environ.get("HEALTH_MCP_URL")) or None
     antigravity = build_antigravity_agent() if chosen_backend == "antigravity" else None
+    mcp_conn = (
+        mcp_client.HealthMcpClient(store=chosen_mcp_store, sqlite_path=sqlite_path, mcp_url=chosen_mcp_url)
+        if chosen_data_source == "mcp"
+        else None
+    )
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
-        yield
-        if antigravity is not None:
-            await antigravity.close()
+        mcp_client.configure_runtime(data_source=chosen_data_source, client=mcp_conn)
+        try:
+            yield
+        finally:
+            if antigravity is not None:
+                await antigravity.close()
+            if mcp_conn is not None:
+                await mcp_conn.close()
+            if mcp_client.active_client() is mcp_conn:
+                mcp_client.configure_runtime(data_source=chosen_data_source, client=None)
 
     app = FastAPI(
         title="Health Companion (AG-UI demo)",
@@ -114,14 +148,19 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.backend = chosen_backend
+    app.state.data_source = chosen_data_source
+    app.state.mcp_store = chosen_mcp_store if chosen_data_source == "mcp" else None
+    app.state.mcp_client = mcp_conn
 
     authenticated = Depends(security.require_token(token))
     agent_limit = Depends(security.RateLimiter(AGENT_RUNS_PER_MINUTE).dependency())
     api_limit = Depends(security.RateLimiter(API_CALLS_PER_MINUTE).dependency())
 
     @app.get("/api/health", dependencies=[authenticated, api_limit])
-    def health_data() -> JSONResponse:
-        """The synthetic dataset the charts draw from."""
+    async def health_data() -> JSONResponse:
+        """The synthetic dataset the charts draw from (served via MCP resource when --data-source mcp)."""
+        if mcp_conn is not None:
+            return JSONResponse(await mcp_conn.read_dataset())
         return JSONResponse(ds.load())
 
     if antigravity is not None:
@@ -220,6 +259,27 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Agent framework behind POST /agent: adk (default) or antigravity. Also read from HEALTH_DEMO_BACKEND.",
     )
+    parser.add_argument(
+        "--data-source",
+        default=None,
+        help="Where read tools fetch health data: mcp (default) or local. Also read from HEALTH_DEMO_DATA_SOURCE.",
+    )
+    parser.add_argument(
+        "--mcp-store",
+        default=None,
+        help="Governed store behind the MCP server: sqlite (default) or bigquery. Also read from HEALTH_MCP_STORE.",
+    )
+    parser.add_argument(
+        "--mcp-url",
+        default=None,
+        help="Optional Streamable HTTP MCP server URL (e.g., MCP Toolbox for Databases). Also read from HEALTH_MCP_URL.",
+    )
+    parser.add_argument(
+        "--sqlite-path",
+        type=Path,
+        default=None,
+        help="Optional path to the synthetic FHIR SQLite DB. Also read from HEALTH_MCP_SQLITE_PATH.",
+    )
     parser.add_argument("--static-dir", type=Path, default=DEFAULT_STATIC_DIR)
     args = parser.parse_args(argv)
 
@@ -230,6 +290,18 @@ def main(argv: list[str] | None = None) -> int:
         chosen_backend = resolve_backend(args.backend)
     except ValueError as error:
         print(f"--backend: {error}", file=sys.stderr)
+        return 2
+
+    try:
+        chosen_data_source = resolve_data_source(args.data_source)
+    except ValueError as error:
+        print(f"--data-source: {error}", file=sys.stderr)
+        return 2
+
+    try:
+        chosen_mcp_store = resolve_mcp_store(args.mcp_store)
+    except ValueError as error:
+        print(f"--mcp-store: {error}", file=sys.stderr)
         return 2
 
     token = os.environ.get("HEALTH_DEMO_TOKEN") or security.new_token()
@@ -247,14 +319,25 @@ def main(argv: list[str] | None = None) -> int:
 
     sockets, bound = bind_sockets(args.port, args.public_host)
     allowed_hosts = hosts_to_answer(args.public_host, bound, extra_hosts)
-    app = create_app(token=token, allowed_hosts=allowed_hosts, static_dir=args.static_dir, backend=chosen_backend)
+    app = create_app(
+        token=token,
+        allowed_hosts=allowed_hosts,
+        static_dir=args.static_dir,
+        backend=chosen_backend,
+        data_source=chosen_data_source,
+        mcp_store=chosen_mcp_store,
+        mcp_url=args.mcp_url,
+        sqlite_path=args.sqlite_path,
+    )
 
     open_host = args.public_host or "127.0.0.1"
+    data_label = f"mcp ({chosen_mcp_store})" if chosen_data_source == "mcp" else "local"
     logger.info(
-        "Listening on %s, port %s. Backend: %s. Model: %s.",
+        "Listening on %s, port %s. Backend: %s. Data source: %s. Model: %s.",
         ", ".join(bound),
         args.port,
         chosen_backend,
+        data_label,
         config.model_name(),
     )
     logger.info("Answering to the host names: %s.", ", ".join(allowed_hosts))

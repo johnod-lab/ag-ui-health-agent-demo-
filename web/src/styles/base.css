@@ -323,6 +323,12 @@ pre {
   white-space: nowrap;
 }
 
+.ptag--mcp {
+  border-color: color-mix(in oklab, var(--ok) 45%, var(--line));
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
 @keyframes flash {
   from {
     opacity: 0.5;

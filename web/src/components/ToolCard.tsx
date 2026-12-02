@@ -16,6 +16,7 @@
 
 import type { ChartFocus } from '../agent/frontendTools';
 import { FOCUS_CHART_TOOL_NAME } from '../agent/frontendTools';
+import type { ToolProvenance } from '../agent/provenance';
 import { describeCall, readToolView } from '../agent/toolViews';
 import { UNANNOUNCED_CALL, type ActivityBlock, type ToolBlock } from '../agent/transcript';
 import type { ApprovalAnswer } from '../agent/useHealthAgent';
@@ -51,21 +52,33 @@ interface ToolCardProps {
   block: ToolBlock;
   running: boolean;
   answers: Record<string, ApprovalAnswer>;
+  provenance?: ToolProvenance;
   onAnswer: (interruptId: string, response: ApprovalAnswer) => void;
   onShowOnChart: (focus: ChartFocus) => void;
 }
 
 /** One tool call: what was asked, how it went, and its result drawn in a way that suits the tool. */
-export function ToolCard({ block, running, answers, onAnswer, onShowOnChart }: ToolCardProps) {
+export function ToolCard({ block, running, answers, provenance, onAnswer, onShowOnChart }: ToolCardProps) {
   const title = describeCall(block.name, block.args);
   const runsInBrowser = block.name === FOCUS_CHART_TOOL_NAME;
   const view = readToolView(block.name, block.result, block.args);
   const figure = block.approval ? null : <ToolFigure view={view} running={running} onShowOnChart={onShowOnChart} />;
+  const mcpBadge = provenance ? (
+    <span className="ptag ptag--mcp" title={`MCP ${provenance.transport} · ${provenance.store} · ${provenance.rowsRead} rows · read-only`}>
+      MCP · {provenance.store} · {formatNumber(Math.round(provenance.latencyMs))} ms
+    </span>
+  ) : null;
   const raw = (
     <details className="raw">
       <summary className="raw__summary">
         <code>{block.name}</code> · arguments and result
       </summary>
+      {provenance && (
+        <>
+          <p className="raw__label">MCP provenance</p>
+          <pre className="raw__code">{pretty(provenance, null)}</pre>
+        </>
+      )}
       <p className="raw__label">Arguments</p>
       <pre className="raw__code">{pretty(block.args, block.argsText)}</pre>
       {block.resultText !== null && (
@@ -92,6 +105,7 @@ export function ToolCard({ block, running, answers, onAnswer, onShowOnChart }: T
             </span>
             <h3 className="tool__title">{title}</h3>
             <span className={toReview > 0 ? 'chip chip--watch' : 'chip chip--ok'}>{toReview > 0 ? `${formatNumber(toReview)} to review` : 'In range'}</span>
+            {mcpBadge}
             <span className="ptag">tool call</span>
           </summary>
           <div className="tool__fold-body">
@@ -128,6 +142,7 @@ export function ToolCard({ block, running, answers, onAnswer, onShowOnChart }: T
             Needs your approval
           </span>
         )}
+        {mcpBadge}
         <span className="ptag">{block.approval ? 'interrupt' : runsInBrowser ? 'frontend tool' : 'tool call'}</span>
       </header>
 

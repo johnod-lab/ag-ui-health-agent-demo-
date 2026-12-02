@@ -1,6 +1,8 @@
 # Health Companion
 
-> **Companion blog post:** Read the full walkthrough on Medium (Google Cloud): [Beyond the Chat Box: Building a Health App on AG-UI with ADK and Google Antigravity](https://medium.com/google-cloud/beyond-the-chat-box-building-a-health-app-on-ag-ui-with-adk-and-google-antigravity-d25052cfa6ed)
+> **Companion blog series on Medium (Google Cloud):**
+> - **Episode 1 (`ep-01`):** [Beyond the Chat Box: Building a Health App on AG-UI with ADK and Google Antigravity](https://medium.com/google-cloud/beyond-the-chat-box-building-a-health-app-on-ag-ui-with-adk-and-google-antigravity-d25052cfa6ed)
+> - **Episode 2 (`ep-02`):** *AG-UI + MCP in Practice: Moving Health Companion Off Local Files to Governed Data Tools* *(Drafted)*
 
 A personal health monitoring demo built to show the [AG-UI protocol](https://docs.ag-ui.com/introduction): the open, event-based protocol that connects an AI agent to the application a person is using.
 
@@ -85,6 +87,11 @@ If your machine installs Python packages through a mirror, read [gotchas, entry 
 | --- | --- |
 | `--backend adk\|antigravity` | Choose the agent framework behind `POST /agent`: `adk` (default) or `antigravity` (Google Antigravity SDK) |
 | `HEALTH_DEMO_BACKEND` | The same as `--backend` (`adk` or `antigravity`) |
+| `--data-source mcp\|local` | Where read tools and `/api/health` fetch synthetic data: `mcp` (default, real MCP 2.x server) or `local` (direct JSON) |
+| `HEALTH_DEMO_DATA_SOURCE` | The same as `--data-source` (`mcp` or `local`) |
+| `--mcp-store sqlite\|bigquery` | Governed read-only store behind `app.mcp.server`: `sqlite` (default, synthetic FHIR R4 SQLite) or `bigquery` (parameterized BigQuery REST) |
+| `--mcp-url URL` | Optional Streamable HTTP MCP endpoint (e.g. standalone `app.mcp.server` or MCP Toolbox for Databases) |
+| `--sqlite-path PATH` | Optional path to the synthetic FHIR SQLite database |
 | `--port 5173` | Port to listen on (default 5173) |
 | `--public-host my-workstation.example.com` | Also listen on that host's addresses, so you can open the app from another machine. Default: this machine only. There is no TLS, so use this only on a network you trust |
 | `--allow-host name` | Also answer requests addressed to this host name. Repeat it for more names. A leading dot allows every name under a domain: `--allow-host .proxy.example.com`. You need it when the app is reached under a name the server was not started with, for example through a proxy |
@@ -151,6 +158,7 @@ The agent code sits in `app/` because the project started from the ADK project t
 | --- | --- |
 | [What AG-UI is, and why it helps](docs/ag-ui.md) | The protocol in plain terms, and what it gives you |
 | [How it works](docs/how-it-works.md) | The pieces, one run on the wire, and each building block in turn |
+| [MCP governance](docs/mcp-governance.md) | Governed FHIR R4 SQLite & BigQuery REST MCP server, wire provenance, and CLI modes |
 | [Flows](docs/flows.md) | Eight sequence diagrams, drawn from real runs, of how the pieces work together |
 | [Event map](docs/event-map.md) | From what you see, to the events behind it, to the code |
 | [Walkthrough](docs/walkthrough.md) | A tour of the app with screenshots |

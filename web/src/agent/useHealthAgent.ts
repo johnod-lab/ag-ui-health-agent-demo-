@@ -38,6 +38,7 @@ import { readSharedState, type Goals, type Plan, type Reminder, type SharedState
 import { ALERT_EVENT, mergeAlert, readAlert, type HealthAlert } from './alerts';
 import { appendEvent, appendRequest, type LogEntry } from './eventLog';
 import { FRONTEND_TOOLS } from './frontendTools';
+import { MCP_PROVENANCE_EVENT, readProvenance, type ToolProvenance } from './provenance';
 
 export type RunStatus = 'idle' | 'running' | 'awaiting_approval';
 
@@ -81,6 +82,8 @@ export interface HealthAgent {
   stopped: boolean;
   log: LogEntry[];
   alerts: HealthAlert[];
+  /** MCP governance provenance keyed by tool call id, from custom `mcp.tool_provenance` events. */
+  provenance: Record<string, ToolProvenance>;
   /** Alerts that arrived since the notification was last dismissed. */
   freshAlertIds: string[];
   /** Counts STATE_DELTA events, so the page can show that the agent just changed shared state. */
@@ -155,6 +158,7 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
   const [stopped, setStopped] = useState(false);
   const [alerts, setAlerts] = useState<HealthAlert[]>([]);
   const alertsRef = useRef<HealthAlert[]>([]);
+  const [provenance, setProvenance] = useState<Record<string, ToolProvenance>>({});
   const [freshAlertIds, setFreshAlertIds] = useState<string[]>([]);
   const [stateUpdates, setStateUpdates] = useState(0);
 
@@ -231,7 +235,15 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
           }
         },
         onCustomEvent: ({ event }) => {
-          if (!live() || event.name !== ALERT_EVENT) return;
+          if (!live()) return;
+          if (event.name === MCP_PROVENANCE_EVENT) {
+            const prov = readProvenance(event.value);
+            if (prov) {
+              setProvenance((current) => ({ ...current, [prov.toolCallId]: prov }));
+            }
+            return;
+          }
+          if (event.name !== ALERT_EVENT) return;
           const alert = readAlert(event.value);
           if (!alert) return;
           const merged = mergeAlert(alertsRef.current, alert);
@@ -411,6 +423,7 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
     setFailure(null);
     setStopped(false);
     setAlerts([]);
+    setProvenance({});
     setFreshAlertIds([]);
     setStateUpdates(0);
     setLog([]);
@@ -440,6 +453,7 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
       stopped,
       log,
       alerts,
+      provenance,
       freshAlertIds,
       stateUpdates,
       send,
@@ -451,6 +465,6 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
       clearLog,
       dismissFreshAlerts,
     }),
-    [agent, messages, shared, status, interrupts, answers, failure, stopped, log, alerts, freshAlertIds, stateUpdates, send, stop, retry, reset, answer, editShared, clearLog, dismissFreshAlerts],
+    [agent, messages, shared, status, interrupts, answers, failure, stopped, log, alerts, provenance, freshAlertIds, stateUpdates, send, stop, retry, reset, answer, editShared, clearLog, dismissFreshAlerts],
   );
 }

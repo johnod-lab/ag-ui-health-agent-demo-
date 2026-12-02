@@ -167,6 +167,24 @@ Verified on `ag-ui-adk` 0.14.0 and `ag-ui-antigravity` 0.2.1 with `google-antigr
 - **Side-channel events on Antigravity.** Because the SDK invokes custom Python tools inside the harness WebSocket reader task rather than the per-request HTTP task, [`app/antigravity_agent.py`](../app/antigravity_agent.py) emits `ACTIVITY_*`, `STEP_*` and `CUSTOM` events onto the active session bridge via `ag_ui_antigravity.ui_bridge._CURRENT_BRIDGE` — a private symbol tied to the exact pin `ag-ui-antigravity==0.2.1`. Because the bridge wraps every server tool with `TOOL_CALL_END` before invocation and `TOOL_CALL_RESULT` after return, those events land in valid protocol order automatically, and mixed server+browser tool steps are announced natively (no `demo.tool_call_restored` needed).
 - **One noisy warning on `ag-ui-antigravity`.** `google_genai.types` logs `use_json_schema is not True, which is not recommended` once when registering custom tools. Left as is; nothing fails.
 
+### 15. `mcp` 2.x removed `FastMCP` and switched model attributes to snake_case
+
+- **You see:** `ModuleNotFoundError: No module named 'mcp.server.fastmcp'. This is mcp 2.x, where FastMCP was renamed to MCPServer`, and later `AttributeError: 'ToolAnnotations' object has no attribute 'readOnlyHint'. Did you mean: 'read_only_hint'?`. Worse, defensive `getattr(result, "isError", False)` silently returns `False` because `CallToolResult` renamed `isError` / `structuredContent` to `is_error` / `structured_content`.
+- **Why:** `google-adk==2.15.1` resolves `mcp==2.3.0` in `uv.lock`. Most online examples still target `mcp` 1.x (`FastMCP` and camelCase Pydantic attributes). In `mcp` 2.3.0, Pydantic models accept camelCase aliases on construction (`readOnlyHint=True`) while exposing snake_case Python attributes (`read_only_hint`, `destructive_hint`, `input_schema`, `structured_content`, `is_error`).
+- **Do:** import `from mcp.server.mcpserver import MCPServer` (as [`app/mcp/server.py`](../app/mcp/server.py) does), inspect `CallToolResult.model_fields` instead of guessing camelCase names, and read `is_error` and `structured_content` directly.
+
+### 16. `stdio_client` uses `anyio` task groups and breaks if closed from another task
+
+- **You see:** `RuntimeError: Attempted to exit cancel scope in a different task than it was entered in` on shutdown or between FastAPI requests.
+- **Why:** `mcp.client.stdio.stdio_client` enters an `anyio` cancel scope. If your server opens the MCP client lazily inside request task A and closes it during FastAPI's `lifespan` teardown in task B, `anyio` refuses to unwind the scope across tasks.
+- **Do:** enter and exit `stdio_client` (or `streamable_http_client`) and `ClientSession` inside one dedicated owner `asyncio.Task` managed with `asyncio.Event` ready/stop signals, as `HealthMcpClient._run_session` in [`app/mcp/client.py`](../app/mcp/client.py) does.
+
+### 17. Passing MCP toolsets directly to ADK or Antigravity changes the AG-UI wire contract
+
+- **You see:** Either raw MCP `CallToolResult` envelopes (`{"content": [{"type": "text", "text": "..."}]}`) hitting the browser's `readToolView()` (breaking every chart card into raw JSON), missing `ACTIVITY_*` / `STEP_*` / `health.alert` side-channel events inside `check_health_domain`, or `ag-ui-antigravity` requiring `policy.allow_all()` when `mcp_servers` are handed directly to the Go harness.
+- **Why:** MCP standardizes the server-to-data boundary (`tools/call` returning content blocks), while AG-UI standardizes the agent-to-UI boundary (typed JSON tool results + side-channel activity, step and custom events).
+- **Do:** keep a thin MCP client adapter inside the shared tool layer ([`app/tools.py`](../app/tools.py) + [`app/mcp/client.py`](../app/mcp/client.py)). Both ADK and Antigravity SDK call the exact same governed MCP subprocess, unwrap `{data, provenance}` so `TOOL_CALL_RESULT` stays 100% chart-compatible (0 required React changes), and emit `CUSTOM` `mcp.tool_provenance` between `TOOL_CALL_END` and `TOOL_CALL_RESULT`.
+
 ## Part 2. Other things to look out for
 
 ### The protocol and the bridge

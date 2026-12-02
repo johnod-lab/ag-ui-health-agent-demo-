@@ -17,6 +17,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 
 import type { ChartFocus } from '../agent/frontendTools';
+import type { ToolProvenance } from '../agent/provenance';
 import type { Block } from '../agent/transcript';
 import type { AgentFailure, ApprovalAnswer, RunStatus } from '../agent/useHealthAgent';
 import { Icon } from './Icon';
@@ -45,6 +46,7 @@ interface ConversationProps {
   failure: AgentFailure | null;
   stopped: boolean;
   answers: Record<string, ApprovalAnswer>;
+  provenance: Record<string, ToolProvenance>;
   personaName: string;
   onSend: (text: string) => void;
   onStop: () => void;
@@ -53,7 +55,7 @@ interface ConversationProps {
   onShowOnChart: (focus: ChartFocus) => void;
 }
 
-function BlockView({ block, running, answers, onAnswer, onShowOnChart }: { block: Block; running: boolean } & Pick<ConversationProps, 'answers' | 'onAnswer' | 'onShowOnChart'>) {
+function BlockView({ block, running, answers, provenance, onAnswer, onShowOnChart }: { block: Block; running: boolean } & Pick<ConversationProps, 'answers' | 'provenance' | 'onAnswer' | 'onShowOnChart'>) {
   switch (block.kind) {
     case 'user':
       return (
@@ -79,14 +81,14 @@ function BlockView({ block, running, answers, onAnswer, onShowOnChart }: { block
         </details>
       );
     case 'tool':
-      return <ToolCard block={block} running={running} answers={answers} onAnswer={onAnswer} onShowOnChart={onShowOnChart} />;
+      return <ToolCard block={block} running={running} answers={answers} provenance={provenance[block.id]} onAnswer={onAnswer} onShowOnChart={onShowOnChart} />;
     case 'activity':
       return <ActivityCard block={block} running={running} />;
   }
 }
 
 /** The conversation: what was said, what the agent did, and the box for the next message. */
-export function Conversation({ blocks, status, failure, stopped, answers, personaName, onSend, onStop, onRetry, onAnswer, onShowOnChart }: ConversationProps) {
+export function Conversation({ blocks, status, failure, stopped, answers, provenance, personaName, onSend, onStop, onRetry, onAnswer, onShowOnChart }: ConversationProps) {
   const [draft, setDraft] = useState('');
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -175,7 +177,7 @@ export function Conversation({ blocks, status, failure, stopped, answers, person
         ) : (
           <div className="chat__blocks">
             {blocks.map((block) => (
-              <BlockView key={`${block.kind}:${block.id}`} block={block} running={running} answers={answers} onAnswer={onAnswer} onShowOnChart={onShowOnChart} />
+              <BlockView key={`${block.kind}:${block.id}`} block={block} running={running} answers={answers} provenance={provenance} onAnswer={onAnswer} onShowOnChart={onShowOnChart} />
             ))}
             {working && (
               <p className="working">
