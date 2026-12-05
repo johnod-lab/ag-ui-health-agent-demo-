@@ -2,7 +2,7 @@
 
 > **Companion blog series on Medium (Google Cloud):**
 > - **Episode 1 (`ep-01`):** [Beyond the Chat Box: Building a Health App on AG-UI with ADK and Google Antigravity](https://medium.com/google-cloud/beyond-the-chat-box-building-a-health-app-on-ag-ui-with-adk-and-google-antigravity-d25052cfa6ed)
-> - **Episode 2 (`ep-02`):** *AG-UI + MCP in Practice: Moving Health Companion Off Local Files to Governed Data Tools* *(Drafted)*
+> - **Episode 2 (`ep-02`):** [AG-UI + MCP in Practice: Moving Health Companion Off Local Files to Governed Data Tools](https://medium.com/google-cloud/ag-ui-mcp-in-practice-moving-health-companion-off-local-files-to-governed-data-tools-1f5251e1852b)
 
 A personal health monitoring demo built to show the [AG-UI protocol](https://docs.ag-ui.com/introduction): the open, event-based protocol that connects an AI agent to the application a person is using.
 
