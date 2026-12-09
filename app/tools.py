@@ -13,9 +13,12 @@
 # limitations under the License.
 """The agent's tools.
 
-Read tools return numbers computed by app.health.analysis. Write tools change
-the state the agent shares with the UI: the weekly plan is written directly,
-while goals and reminders are only changed after the user approves.
+Read tools return numbers computed by app.health.analysis (through the governed
+MCP server by default, and delegated to specialist A2A agents for sleep,
+activity, heart, blood pressure and medication domains). Write tools delegate
+plan composition and stateful HITL approval validation to the Care-Plan &
+Approval Coach A2A agent while keeping shared-state writes and AG-UI approval
+interrupts inside the host orchestrator.
 
 Tools return {"status": "error", "error": ...} for bad arguments so the model
 can correct itself, instead of raising.
@@ -23,22 +26,78 @@ can correct itself, instead of raising.
 
 from __future__ import annotations
 
-import re
 import uuid
 from collections.abc import Callable
-from datetime import timedelta
 from typing import Any, Literal
 
 from ag_ui.core import CustomEvent, EventType
 from ag_ui_antigravity.ui_bridge import _CURRENT_BRIDGE, _CURRENT_TOOL_CALL_ID
 from google.adk.tools import ToolContext
-from pydantic import BaseModel, Field
 
+from .a2a import (
+    A2A_HANDOFF_EVENT,
+    CARDIO_MEDICATION_AGENT,
+    CARE_PLAN_COACH_AGENT,
+    DOMAIN_ROUTES,
+    SLEEP_RECOVERY_AGENT,
+    SPECIALIST_LABELS,
+)
+from .a2a import client as a2a_client
 from .agui import side_channel
-from .health import analysis
+from .health import analysis, care_plan
 from .health import dataset as ds
+from .health.care_plan import (
+    GOAL_RULES,
+    MAX_PLAN_ITEMS,
+    MAX_REMINDERS,
+    GoalName,
+    PlanItem,
+    ReminderDays,
+    apply_goal_decision,
+    apply_reminder_decision,
+    build_week_plan,
+    current_goals,
+    next_week_start,
+    prepare_goal_proposal,
+    prepare_reminder_proposal,
+)
 from .mcp import MCP_PROVENANCE_EVENT
 from .mcp import client as mcp_client
+
+__all__ = [
+    "ALERT_EVENT",
+    "ALL_TOOLS",
+    "GOAL_RULES",
+    "MAX_PLAN_ITEMS",
+    "MAX_REMINDERS",
+    "READ_TOOLS",
+    "SCAN_ACTIVITY_TYPE",
+    "WRITE_TOOLS",
+    "DomainName",
+    "GoalName",
+    "MetricName",
+    "PlanItem",
+    "ReminderDays",
+    "add_reminder",
+    "apply_goal_decision",
+    "apply_reminder_decision",
+    "build_week_plan",
+    "check_health_domain",
+    "compare_metrics",
+    "current_goals",
+    "get_health_overview",
+    "get_medication_log",
+    "get_metric_series",
+    "get_sleep_nights",
+    "next_week_start",
+    "prepare_goal_proposal",
+    "prepare_reminder_proposal",
+    "run_domain_check",
+    "run_domain_check_async",
+    "set_week_plan",
+    "summarize_metric",
+    "update_goal",
+]
 
 MetricName = Literal[
     "steps",
@@ -56,33 +115,57 @@ MetricName = Literal[
     "energy",
 ]
 DomainName = Literal["sleep", "heart", "activity", "blood_pressure"]
-GoalName = Literal["steps", "sleep_hours", "active_minutes"]
-ReminderDays = Literal["daily", "weekdays", "weekends"]
 
 SCAN_ACTIVITY_TYPE = "health_scan"
 ALERT_EVENT = "health.alert"
 
-MAX_PLAN_ITEMS = 10
-MAX_REMINDERS = 10
-_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
-
-GOAL_RULES: dict[str, dict[str, Any]] = {
-    "steps": {"label": "daily step goal", "unit": "steps", "min": 2000, "max": 20000, "whole": True},
-    "sleep_hours": {"label": "nightly sleep goal", "unit": "hours", "min": 6, "max": 9.5, "whole": False},
-    "active_minutes": {"label": "daily active minutes goal", "unit": "minutes", "min": 10, "max": 120, "whole": True},
-}
-
 
 def _fail(message: str) -> dict:
-    return {"status": "error", "error": message}
+    return care_plan.fail(message)
 
 
 def _clean(text: Any, limit: int) -> str:
-    """One line of plain text, trimmed to a sensible length."""
-    return " ".join(str(text).split())[:limit].strip()
+    return care_plan.clean_text(text, limit)
 
 
-# --- Read tools (governed MCP by default, or local analysis with --data-source local) ---
+def _state_slice(state: Any, *keys: str) -> dict[str, Any]:
+    """Extracts only the requested user-visible keys from shared state for least-privilege A2A forwarding."""
+    if state is None:
+        return {}
+    sliced: dict[str, Any] = {}
+    for key in keys:
+        value = state.get(key)
+        if value is not None:
+            sliced[key] = value
+    return sliced
+
+
+# --- Custom wire events (shared by ADK side channel and Antigravity UIBridge) ---
+
+
+def _emit_custom_event(
+    name: str,
+    payload: dict[str, Any],
+    *,
+    tool_call_id: str | None = None,
+    emit_custom: Any = None,
+) -> None:
+    """Emits a typed AG-UI CUSTOM event with toolCallId correlation on whichever backend is active."""
+    if emit_custom is not None:
+        enriched = {**payload, **({"toolCallId": tool_call_id} if tool_call_id else {})}
+        emit_custom(name, enriched)
+        return
+    channel = side_channel.current()
+    if channel is not None:
+        call_id = tool_call_id or side_channel.current_call_id()
+        enriched = {**payload, **({"toolCallId": call_id} if call_id else {})}
+        side_channel.custom(name, enriched, tool_call_id=call_id)
+        return
+    bridge = _CURRENT_BRIDGE.get()
+    if bridge is not None:
+        call_id = tool_call_id or _CURRENT_TOOL_CALL_ID.get()
+        enriched = {**payload, **({"toolCallId": call_id} if call_id else {})}
+        bridge.emit(CustomEvent(type=EventType.CUSTOM, name=name, value=enriched))
 
 
 def _emit_provenance(
@@ -92,21 +175,23 @@ def _emit_provenance(
     emit_custom: Any = None,
 ) -> None:
     """Emits a typed AG-UI `mcp.tool_provenance` custom event on whichever backend is active."""
-    if emit_custom is not None:
-        payload = {**provenance, **({"toolCallId": tool_call_id} if tool_call_id else {})}
-        emit_custom(MCP_PROVENANCE_EVENT, payload)
-        return
-    channel = side_channel.current()
-    if channel is not None:
-        call_id = tool_call_id or side_channel.current_call_id()
-        payload = {**provenance, **({"toolCallId": call_id} if call_id else {})}
-        side_channel.custom(MCP_PROVENANCE_EVENT, payload, tool_call_id=call_id)
-        return
-    bridge = _CURRENT_BRIDGE.get()
-    if bridge is not None:
-        call_id = tool_call_id or _CURRENT_TOOL_CALL_ID.get()
-        payload = {**provenance, **({"toolCallId": call_id} if call_id else {})}
-        bridge.emit(CustomEvent(type=EventType.CUSTOM, name=MCP_PROVENANCE_EVENT, value=payload))
+    _emit_custom_event(MCP_PROVENANCE_EVENT, provenance, tool_call_id=tool_call_id, emit_custom=emit_custom)
+
+
+def _emit_a2a_handoff(
+    handoff: a2a_client.A2AHandoffResult,
+    *,
+    tool: str,
+    phase: str,
+    tool_call_id: str | None = None,
+    emit_custom: Any = None,
+) -> None:
+    """Emits a typed AG-UI `a2a.handoff` custom event carrying specialist attribution and A2A task state."""
+    payload = handoff.handoff_event_payload(tool=tool, phase=phase, tool_call_id=tool_call_id)
+    _emit_custom_event(A2A_HANDOFF_EVENT, payload, tool_call_id=tool_call_id, emit_custom=emit_custom)
+
+
+# --- Read tools (governed MCP by default, plus A2A specialist delegation) ---
 
 
 async def _read_via_source(
@@ -123,6 +208,41 @@ async def _read_via_source(
     result = await mcp_client.ensure_client().call_tool(tool_name, arguments)
     _emit_provenance(result.provenance, tool_call_id=tool_call_id, emit_custom=emit_custom)
     return result.data
+
+
+async def _read_via_a2a_or_source(
+    *,
+    agent_id: str,
+    skill: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    local_fn: Callable[[], dict],
+    tool_call_id: str | None = None,
+    emit_custom: Any = None,
+) -> tuple[dict, a2a_client.A2AHandoffResult | None]:
+    """Delegates a specialist read over A2A (which reads via MCP), or falls back when --a2a-mode off."""
+    if a2a_client.active_a2a_mode() == "off":
+        data = await _read_via_source(
+            tool_name,
+            arguments,
+            local_fn,
+            tool_call_id=tool_call_id,
+            emit_custom=emit_custom,
+        )
+        return data, None
+
+    handoff = await a2a_client.ensure_client().stream_skill(skill, arguments, agent_id=agent_id)
+    mcp_prov = handoff.artifacts.get("mcp_provenance")
+    if isinstance(mcp_prov, dict):
+        _emit_provenance(mcp_prov, tool_call_id=tool_call_id, emit_custom=emit_custom)
+    _emit_a2a_handoff(
+        handoff,
+        tool=tool_name,
+        phase="completed",
+        tool_call_id=tool_call_id,
+        emit_custom=emit_custom,
+    )
+    return handoff.artifacts.get("result", {}), handoff
 
 
 async def get_health_overview() -> dict:
@@ -153,7 +273,14 @@ async def get_sleep_nights(days: int) -> dict:
     Args:
         days: How many of the most recent nights to return (1 to 90).
     """
-    return await _read_via_source("get_sleep_nights", {"days": days}, lambda: analysis.sleep_nights(days))
+    data, _ = await _read_via_a2a_or_source(
+        agent_id=SLEEP_RECOVERY_AGENT,
+        skill="sleep_nights_review",
+        tool_name="get_sleep_nights",
+        arguments={"days": days},
+        local_fn=lambda: analysis.sleep_nights(days),
+    )
+    return data
 
 
 async def summarize_metric(metric: MetricName, start_date: str, end_date: str) -> dict:
@@ -256,10 +383,13 @@ async def run_domain_check_async(
     emit_custom: Any = None,
     tool_call_id: str | None = None,
 ) -> dict:
-    """Checks one health area (via MCP or local analysis) and emits progress, step, provenance and alert events."""
+    """Checks one health area (via specialist A2A -> MCP or direct) and emits progress, step, provenance, A2A and alert events."""
     if domain not in analysis.DOMAINS:
         return _fail(f"Unknown domain {domain!r}. Choose one of: {', '.join(analysis.DOMAINS)}.")
     days = ds.clamp_days(max(7, int(days)))
+    use_a2a = a2a_client.active_a2a_mode() != "off"
+    specialist_id, specialist_skill = DOMAIN_ROUTES[domain]
+    specialist_name = SPECIALIST_LABELS[specialist_id]
 
     scan = None
     index = 0
@@ -267,13 +397,16 @@ async def run_domain_check_async(
         scan = memo.setdefault("scan", {"message_id": f"scan-{uuid.uuid4().hex[:12]}", "rows": 0})
         index = scan["rows"]
         scan["rows"] += 1
-        row = {
+        row: dict[str, Any] = {
             "domain": domain,
             "label": analysis.DOMAIN_LABELS[domain],
             "status": "running",
             "needs_attention": 0,
             "headline": "",
         }
+        if use_a2a:
+            row["agent_id"] = specialist_id
+            row["agent_name"] = specialist_name
         if index == 0:
             emit_activity_snapshot(
                 scan["message_id"],
@@ -287,23 +420,22 @@ async def run_domain_check_async(
                 [{"op": "add", "path": "/checks/-", "value": row}],
             )
 
-    if step_context is not None:
-        with step_context(f"check:{domain}"):
-            result = await _read_via_source(
-                "check_health_domain",
-                {"domain": domain, "days": days},
-                lambda: analysis.check_domain(domain, days),
-                tool_call_id=tool_call_id,
-                emit_custom=emit_custom,
-            )
-    else:
-        result = await _read_via_source(
-            "check_health_domain",
-            {"domain": domain, "days": days},
-            lambda: analysis.check_domain(domain, days),
+    async def _execute() -> tuple[dict, a2a_client.A2AHandoffResult | None]:
+        return await _read_via_a2a_or_source(
+            agent_id=specialist_id,
+            skill=specialist_skill,
+            tool_name="check_health_domain",
+            arguments={"domain": domain, "days": days},
+            local_fn=lambda: analysis.check_domain(domain, days),
             tool_call_id=tool_call_id,
             emit_custom=emit_custom,
         )
+
+    if step_context is not None:
+        with step_context(f"check:{domain}"):
+            result, handoff = await _execute()
+    else:
+        result, handoff = await _execute()
 
     if result.get("status") == "error":
         return result
@@ -311,15 +443,14 @@ async def run_domain_check_async(
     notable = [f for f in result["findings"] if f["severity"] != "info"]
     if scan is not None and emit_activity_delta is not None:
         headline = (notable or result["findings"])[0]["title"]
-        emit_activity_delta(
-            scan["message_id"],
-            SCAN_ACTIVITY_TYPE,
-            [
-                {"op": "replace", "path": f"/checks/{index}/status", "value": "done"},
-                {"op": "replace", "path": f"/checks/{index}/needs_attention", "value": len(notable)},
-                {"op": "replace", "path": f"/checks/{index}/headline", "value": headline},
-            ],
-        )
+        patch: list[dict[str, Any]] = [
+            {"op": "replace", "path": f"/checks/{index}/status", "value": "done"},
+            {"op": "replace", "path": f"/checks/{index}/needs_attention", "value": len(notable)},
+            {"op": "replace", "path": f"/checks/{index}/headline", "value": headline},
+        ]
+        if handoff is not None:
+            patch.append({"op": "add", "path": f"/checks/{index}/task_id", "value": handoff.task_id})
+        emit_activity_delta(scan["message_id"], SCAN_ACTIVITY_TYPE, patch)
     if emit_custom is not None:
         for finding in notable:
             emit_custom(
@@ -384,94 +515,45 @@ async def get_medication_log(days: int) -> dict:
     Args:
         days: How many of the most recent days to return (1 to 90).
     """
-    return await _read_via_source("get_medication_log", {"days": days}, lambda: analysis.medication_log(days))
-
-
-# --- Shared state: the weekly plan ------------------------------------------
-
-
-class PlanItem(BaseModel):
-    """One small action on the weekly plan."""
-
-    day: Literal["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] = Field(description="Day of next week.")
-    title: str = Field(description="The action, in a few words (at most 60 characters).")
-    detail: str = Field(description="One sentence on how or why, tied to the user's own data (at most 160 characters).")
-    category: Literal["sleep", "activity", "heart", "blood_pressure", "medication", "other"] = Field(
-        description="The area this action supports."
+    data, _ = await _read_via_a2a_or_source(
+        agent_id=CARDIO_MEDICATION_AGENT,
+        skill="medication_adherence_review",
+        tool_name="get_medication_log",
+        arguments={"days": days},
+        local_fn=lambda: analysis.medication_log(days),
     )
+    return data
 
 
-def next_week_start() -> str:
-    """The Monday after the last day of data."""
-    end = ds.end_date()
-    return (end + timedelta(days=7 - end.weekday())).isoformat()
+# --- Shared state & cross-protocol A2A HITL helpers (shared by ADK & Antigravity) ---
 
 
-_MAX_REVISION = 1_000_000_000
-_TITLE_CHARS = 60
+async def compose_week_plan_async(
+    items: list[PlanItem],
+    previous_plan: Any,
+    *,
+    tool_call_id: str | None = None,
+    emit_custom: Any = None,
+) -> tuple[dict | None, dict]:
+    """Delegates weekly plan validation to Care-Plan & Approval Coach over A2A, or runs directly if A2A is off."""
+    if a2a_client.active_a2a_mode() == "off":
+        return build_week_plan(items, previous_plan)
 
-
-def _ticked_titles(plan: Any) -> set[str]:
-    """Titles of the items ticked on the plan in shared state, ready to compare.
-
-    Shared state can be written by the browser, so nothing about its shape is assumed:
-    only an item that is a dict with a text title and "done" exactly True counts.
-    """
-    items = plan.get("items") if isinstance(plan, dict) else None
-    if not isinstance(items, list):
-        return set()
-    return {
-        _clean(item["title"], _TITLE_CHARS).casefold()
-        for item in items
-        if isinstance(item, dict) and item.get("done") is True and isinstance(item.get("title"), str)
-    }
-
-
-def _next_revision(plan: Any) -> int:
-    """One more than the revision in shared state, or 1 when that is missing or not a sensible number."""
-    revision = plan.get("revision") if isinstance(plan, dict) else None
-    if isinstance(revision, int) and not isinstance(revision, bool) and 0 <= revision < _MAX_REVISION:
-        return revision + 1
-    return 1
-
-
-def build_week_plan(items: list[PlanItem], previous: Any) -> tuple[dict | None, dict]:
-    """Validates plan items, preserves user ticks by title, and returns (plan_dict, tool_result)."""
-    if not items:
-        return None, _fail("A plan needs at least one item.")
-    if len(items) > MAX_PLAN_ITEMS:
-        return None, _fail(f"A plan can have at most {MAX_PLAN_ITEMS} items.")
-    # The model cannot pass "done", and this call replaces the whole plan. A tick is something
-    # the user did on the board, so an item that stays on the plan keeps it.
-    ticked = _ticked_titles(previous)
-    saved = []
-    for number, raw in enumerate(items, start=1):
-        item = raw if isinstance(raw, PlanItem) else PlanItem.model_validate(raw)
-        title = _clean(item.title, _TITLE_CHARS)
-        if not title:
-            return None, _fail(f"Item {number} needs a title.")
-        saved.append(
-            {
-                "id": f"p{number}",
-                "day": item.day,
-                "title": title,
-                "detail": _clean(item.detail, 160),
-                "category": item.category,
-                "done": title.casefold() in ticked,
-            }
-        )
-    plan = {
-        "week_of": next_week_start(),
-        "items": saved,
-        "updated_by": "agent",
-        "revision": _next_revision(previous),
-    }
-    return plan, {
-        "status": "saved",
-        "week_of": plan["week_of"],
-        "items_saved": len(saved),
-        "ticks_kept": sum(1 for entry in saved if entry["done"]),
-    }
+    serialized = [item.model_dump() if isinstance(item, PlanItem) else item for item in items]
+    handoff = await a2a_client.ensure_client().stream_skill(
+        "compose_week_plan",
+        {"items": serialized, "previous_plan": previous_plan},
+        agent_id=CARE_PLAN_COACH_AGENT,
+    )
+    _emit_a2a_handoff(
+        handoff,
+        tool="set_week_plan",
+        phase="completed",
+        tool_call_id=tool_call_id,
+        emit_custom=emit_custom,
+    )
+    outcome = handoff.artifacts.get("plan_outcome") or {}
+    return outcome.get("plan"), outcome.get("result") or _fail("Care-plan specialist returned no outcome.")
 
 
 async def set_week_plan(items: list[PlanItem], tool_context: ToolContext) -> dict:
@@ -480,104 +562,259 @@ async def set_week_plan(items: list[PlanItem], tool_context: ToolContext) -> dic
     Args:
         items: Four to seven small, concrete actions spread across the week.
     """
-    plan, result = build_week_plan(items, tool_context.state.get("plan"))
+    plan, result = await compose_week_plan_async(
+        items,
+        tool_context.state.get("plan"),
+        tool_call_id=tool_context.function_call_id,
+    )
     if plan is not None:
         tool_context.state["plan"] = plan
     return result
 
 
-# --- Shared state that needs the user's approval ----------------------------
+async def propose_goal_async(
+    goal: str,
+    target: float,
+    state: Any,
+    *,
+    tool_call_id: str | None = None,
+    emit_custom: Any = None,
+) -> tuple[str, dict[str, Any], a2a_client.PendingA2ATask | None]:
+    """Phase 1 of cross-protocol goal approval: A2A specialist enters `input-required`."""
+    if a2a_client.active_a2a_mode() == "off":
+        status, data = prepare_goal_proposal(goal, target, state)
+        return status, data, None
+
+    client = a2a_client.ensure_client()
+    handoff = await client.stream_skill(
+        "propose_goal_change",
+        {"goal": goal, "target": target, "state": _state_slice(state, "goals")},
+        agent_id=CARE_PLAN_COACH_AGENT,
+        action="propose",
+    )
+    if handoff.state == "input-required":
+        proposal = handoff.artifacts.get("approval_proposal") or {}
+        pending = a2a_client.PendingA2ATask(
+            agent_id=handoff.agent_id,
+            agent_name=handoff.agent_name,
+            skill=handoff.skill,
+            task_id=handoff.task_id,
+            context_id=handoff.context_id,
+        )
+        client.remember_pending_task(pending, tool_call_id=tool_call_id, entity_key=f"goal:{goal}")
+        _emit_a2a_handoff(
+            handoff,
+            tool="update_goal",
+            phase="input_required",
+            tool_call_id=tool_call_id,
+            emit_custom=emit_custom,
+        )
+        return "propose", {"hint": proposal["hint"], "payload": proposal["payload"]}, pending
+
+    _emit_a2a_handoff(
+        handoff,
+        tool="update_goal",
+        phase="completed",
+        tool_call_id=tool_call_id,
+        emit_custom=emit_custom,
+    )
+    outcome = handoff.artifacts.get("proposal_result") or {}
+    return str(outcome.get("status", "error")), outcome.get("data") or _fail("Goal proposal failed."), None
 
 
-def current_goals(state: Any) -> dict:
-    """The user's goals: what is in shared state, falling back to the dataset's defaults."""
-    goals = dict(ds.meta()["goals"])
-    stored = state.get("goals") if state is not None else None
-    if isinstance(stored, dict):
-        for key in goals:
-            value = stored.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                goals[key] = value
-    return goals
-
-
-def _goal_problem(goal: str, target: Any) -> str | None:
-    rule = GOAL_RULES[goal]
-    if isinstance(target, bool) or not isinstance(target, (int, float)):
-        return "The target must be a number."
-    if not rule["min"] <= target <= rule["max"]:
-        return f"The {rule['label']} must be between {rule['min']} and {rule['max']} {rule['unit']}."
-    return None
-
-
-def _normalize_goal(goal: str, target: float) -> float | int:
-    return round(target) if GOAL_RULES[goal]["whole"] else round(float(target), 1)
-
-
-def prepare_goal_proposal(goal: str, target: float, state: Any) -> tuple[str, dict[str, Any]]:
-    """Checks a proposed goal change. Returns ('error'|'unchanged'|'propose', data)."""
-    if goal not in GOAL_RULES:
-        return "error", _fail(f"Unknown goal {goal!r}. Choose one of: {', '.join(GOAL_RULES)}.")
-    rule = GOAL_RULES[goal]
-    goals = current_goals(state)
-    current = goals[goal]
-    problem = _goal_problem(goal, target)
-    if problem:
-        return "error", _fail(problem)
-    proposed = _normalize_goal(goal, target)
-    if proposed == current:
-        return "unchanged", {
-            "status": "unchanged",
-            "goal": goal,
-            "target": current,
-            "note": "That is already the goal.",
-        }
-    return "propose", {
-        "hint": f"Change your {rule['label']} from {current:,} to {proposed:,} {rule['unit']}?",
-        "payload": {
-            "kind": "goal",
-            "goal": goal,
-            "current": current,
-            "target": proposed,
-            "unit": rule["unit"],
-            "min": rule["min"],
-            "max": rule["max"],
-        },
-    }
-
-
-def apply_goal_decision(
-    goal: str, target: float, state: Any, *, confirmed: bool, edited_payload: Any
+async def resolve_goal_async(
+    goal: str,
+    target: float,
+    state: Any,
+    *,
+    confirmed: bool,
+    edited_payload: Any,
+    tool_call_id: str | None = None,
+    pending_task: a2a_client.PendingA2ATask | None = None,
+    emit_custom: Any = None,
 ) -> tuple[dict | None, dict]:
-    """Applies the user's approval or decline for a goal change. Returns (new_goals_or_none, tool_result)."""
-    if goal not in GOAL_RULES:
-        return None, _fail(f"Unknown goal {goal!r}. Choose one of: {', '.join(GOAL_RULES)}.")
-    rule = GOAL_RULES[goal]
-    goals = current_goals(state)
-    current = goals[goal]
-    if not confirmed:
-        return None, {
-            "status": "declined",
-            "goal": goal,
-            "target": current,
-            "note": "The user declined. Nothing was changed.",
-        }
-    final = target
-    edited = edited_payload.get("target") if isinstance(edited_payload, dict) else None
-    if edited is not None:
-        final = edited  # the user adjusted the number on the approval card
-    problem = _goal_problem(goal, final)  # the approved value came from the client, so check it too
-    if problem:
-        return None, _fail(f"{problem} Nothing was changed.")
-    final = _normalize_goal(goal, final)
-    return {**goals, goal: final}, {
-        "status": "updated",
+    """Phase 2 of cross-protocol goal approval: resumes the parked A2A `input-required` task."""
+    if a2a_client.active_a2a_mode() == "off":
+        return apply_goal_decision(goal, target, state, confirmed=confirmed, edited_payload=edited_payload)
+
+    client = a2a_client.ensure_client()
+    parked = pending_task or client.pop_pending_task(tool_call_id=tool_call_id, entity_key=f"goal:{goal}")
+    args = {
         "goal": goal,
-        "previous": current,
-        "target": final,
-        "unit": rule["unit"],
-        "adjusted_by_user": edited is not None and _normalize_goal(goal, target) != final,
+        "target": target,
+        "confirmed": confirmed,
+        "edited_payload": edited_payload,
+        "state": _state_slice(state, "goals"),
     }
+    if parked is not None:
+        handoff = await client.stream_skill(
+            "propose_goal_change",
+            args,
+            agent_id=parked.agent_id,
+            action="resolve",
+            task_id=parked.task_id,
+            context_id=parked.context_id,
+        )
+        phase = "resumed"
+    else:
+        handoff = await client.stream_skill(
+            "propose_goal_change",
+            args,
+            agent_id=CARE_PLAN_COACH_AGENT,
+            action="apply_direct",
+        )
+        phase = "completed"
+
+    _emit_a2a_handoff(
+        handoff,
+        tool="update_goal",
+        phase=phase,
+        tool_call_id=tool_call_id,
+        emit_custom=emit_custom,
+    )
+    outcome = handoff.artifacts.get("approval_outcome") or {}
+    patch = outcome.get("state_patch") or {}
+    return patch.get("goals"), outcome.get("result") or _fail("Goal decision returned no outcome.")
+
+
+async def propose_reminder_async(
+    title: str,
+    time: str,
+    days: str,
+    state: Any,
+    *,
+    tool_call_id: str | None = None,
+    emit_custom: Any = None,
+) -> tuple[str, dict[str, Any], a2a_client.PendingA2ATask | None]:
+    """Phase 1 of cross-protocol reminder approval: A2A specialist enters `input-required`."""
+    if a2a_client.active_a2a_mode() == "off":
+        status, data = prepare_reminder_proposal(title, time, days, state)
+        return status, data, None
+
+    client = a2a_client.ensure_client()
+    handoff = await client.stream_skill(
+        "propose_reminder",
+        {"title": title, "time": time, "days": days, "state": _state_slice(state, "reminders")},
+        agent_id=CARE_PLAN_COACH_AGENT,
+        action="propose",
+    )
+    if handoff.state == "input-required":
+        proposal = handoff.artifacts.get("approval_proposal") or {}
+        pending = a2a_client.PendingA2ATask(
+            agent_id=handoff.agent_id,
+            agent_name=handoff.agent_name,
+            skill=handoff.skill,
+            task_id=handoff.task_id,
+            context_id=handoff.context_id,
+        )
+        client.remember_pending_task(pending, tool_call_id=tool_call_id, entity_key=f"reminder:{_clean(title, 60)}")
+        _emit_a2a_handoff(
+            handoff,
+            tool="add_reminder",
+            phase="input_required",
+            tool_call_id=tool_call_id,
+            emit_custom=emit_custom,
+        )
+        return "propose", {"hint": proposal["hint"], "payload": proposal["payload"]}, pending
+
+    _emit_a2a_handoff(
+        handoff,
+        tool="add_reminder",
+        phase="completed",
+        tool_call_id=tool_call_id,
+        emit_custom=emit_custom,
+    )
+    outcome = handoff.artifacts.get("proposal_result") or {}
+    return str(outcome.get("status", "error")), outcome.get("data") or _fail("Reminder proposal failed."), None
+
+
+async def resolve_reminder_async(
+    title: str,
+    time: str,
+    days: str,
+    state: Any,
+    *,
+    confirmed: bool,
+    edited_payload: Any,
+    tool_call_id: str | None = None,
+    pending_task: a2a_client.PendingA2ATask | None = None,
+    emit_custom: Any = None,
+) -> tuple[list[dict] | None, dict]:
+    """Phase 2 of cross-protocol reminder approval: resumes the parked A2A `input-required` task."""
+    if a2a_client.active_a2a_mode() == "off":
+        return apply_reminder_decision(title, time, days, state, confirmed=confirmed, edited_payload=edited_payload)
+
+    client = a2a_client.ensure_client()
+    parked = pending_task or client.pop_pending_task(
+        tool_call_id=tool_call_id, entity_key=f"reminder:{_clean(title, 60)}"
+    )
+    args = {
+        "title": title,
+        "time": time,
+        "days": days,
+        "confirmed": confirmed,
+        "edited_payload": edited_payload,
+        "state": _state_slice(state, "reminders"),
+    }
+    if parked is not None:
+        handoff = await client.stream_skill(
+            "propose_reminder",
+            args,
+            agent_id=parked.agent_id,
+            action="resolve",
+            task_id=parked.task_id,
+            context_id=parked.context_id,
+        )
+        phase = "resumed"
+    else:
+        handoff = await client.stream_skill(
+            "propose_reminder",
+            args,
+            agent_id=CARE_PLAN_COACH_AGENT,
+            action="apply_direct",
+        )
+        phase = "completed"
+
+    _emit_a2a_handoff(
+        handoff,
+        tool="add_reminder",
+        phase=phase,
+        tool_call_id=tool_call_id,
+        emit_custom=emit_custom,
+    )
+    outcome = handoff.artifacts.get("approval_outcome") or {}
+    patch = outcome.get("state_patch") or {}
+    return patch.get("reminders"), outcome.get("result") or _fail("Reminder decision returned no outcome.")
+
+
+async def cancel_pending_a2a_task(
+    pending: a2a_client.PendingA2ATask | None,
+    *,
+    tool: str,
+    tool_call_id: str | None = None,
+    emit_custom: Any = None,
+) -> None:
+    """Cancels a parked A2A `input-required` task (e.g. when an Antigravity interrupt is abandoned)."""
+    if pending is None or a2a_client.active_a2a_mode() == "off":
+        return
+    client = a2a_client.ensure_client()
+    client.pop_pending_task(tool_call_id=tool_call_id)
+    task = await client.cancel_task(pending.agent_id, pending.task_id)
+    payload = {
+        "tool": tool,
+        "agentId": pending.agent_id,
+        "agentName": pending.agent_name,
+        "skill": pending.skill,
+        "protocol": f"A2A/{a2a_client.A2A_PROTOCOL_VERSION}",
+        "transport": client.transport,
+        "taskId": task.id,
+        "contextId": task.contextId,
+        "a2aState": task.status.state,
+        "statusHistory": [entry.state for entry in task.history],
+        "phase": "canceled",
+        "latencyMs": 0.0,
+    }
+    _emit_custom_event(A2A_HANDOFF_EVENT, payload, tool_call_id=tool_call_id, emit_custom=emit_custom)
 
 
 async def update_goal(goal: GoalName, target: float, tool_context: ToolContext) -> dict:
@@ -587,9 +824,10 @@ async def update_goal(goal: GoalName, target: float, tool_context: ToolContext) 
         goal: Which goal to change: steps (per day), sleep_hours (per night) or active_minutes (per day).
         target: The new target.
     """
+    call_id = tool_context.function_call_id
     confirmation = tool_context.tool_confirmation
     if confirmation is None:
-        status, data = prepare_goal_proposal(goal, target, tool_context.state)
+        status, data, _ = await propose_goal_async(goal, target, tool_context.state, tool_call_id=call_id)
         if status != "propose":
             return data
         tool_context.request_confirmation(hint=data["hint"], payload=data["payload"])
@@ -598,69 +836,17 @@ async def update_goal(goal: GoalName, target: float, tool_context: ToolContext) 
             "note": "The user has been asked to approve this change. Nothing has changed yet.",
         }
 
-    new_goals, result = apply_goal_decision(
+    new_goals, result = await resolve_goal_async(
         goal,
         target,
         tool_context.state,
         confirmed=bool(confirmation.confirmed),
         edited_payload=confirmation.payload,
+        tool_call_id=call_id,
     )
     if new_goals is not None:
         tool_context.state["goals"] = new_goals
     return result
-
-
-def _reminder_problem(title: str, time: Any, days: Any) -> str | None:
-    if not title:
-        return "A reminder needs a title."
-    if not isinstance(time, str) or not _TIME_RE.match(time):
-        return "The time must be in 24-hour HH:MM form, for example 08:00."
-    if days not in ("daily", "weekdays", "weekends"):
-        return "Days must be one of: daily, weekdays, weekends."
-    return None
-
-
-def _stored_reminders(state: Any) -> list[dict]:
-    stored = state.get("reminders") if state is not None else None
-    return [r for r in stored if isinstance(r, dict)] if isinstance(stored, list) else []
-
-
-def prepare_reminder_proposal(title: str, time: str, days: str, state: Any) -> tuple[str, dict[str, Any]]:
-    """Checks a proposed reminder. Returns ('error'|'propose', data)."""
-    clean_title = _clean(title, 60)
-    problem = _reminder_problem(clean_title, time, days)
-    if problem:
-        return "error", _fail(problem)
-    if len(_stored_reminders(state)) >= MAX_REMINDERS:
-        return "error", _fail(f"The list already has {MAX_REMINDERS} reminders. Remove one first.")
-    return "propose", {
-        "hint": f"Add a {days} reminder at {time}: {clean_title}?",
-        "payload": {"kind": "reminder", "title": clean_title, "time": time, "days": days},
-    }
-
-
-def apply_reminder_decision(
-    title: str, time: str, days: str, state: Any, *, confirmed: bool, edited_payload: Any
-) -> tuple[list[dict] | None, dict]:
-    """Applies the user's approval or decline for a reminder. Returns (new_reminders_or_none, tool_result)."""
-    if not confirmed:
-        return None, {"status": "declined", "note": "The user declined. Nothing was added."}
-    reminders = _stored_reminders(state)
-    edited = edited_payload if isinstance(edited_payload, dict) else {}
-    final_title = _clean(edited.get("title", _clean(title, 60)), 60)
-    final_time = edited.get("time", time)
-    final_days = edited.get("days", days)
-    problem = _reminder_problem(final_title, final_time, final_days)  # approved values came from the client
-    if problem:
-        return None, _fail(f"{problem} Nothing was added.")
-    if len(reminders) >= MAX_REMINDERS:
-        return None, _fail(f"The list already has {MAX_REMINDERS} reminders. Nothing was added.")
-    reminder = {"id": f"r-{uuid.uuid4().hex[:8]}", "title": final_title, "time": final_time, "days": final_days}
-    return [*reminders, reminder], {
-        "status": "added",
-        "reminder": reminder,
-        "note": "Saved to the reminder list in this demo. No notification is actually scheduled.",
-    }
 
 
 async def add_reminder(title: str, time: str, days: ReminderDays, tool_context: ToolContext) -> dict:
@@ -671,9 +857,10 @@ async def add_reminder(title: str, time: str, days: ReminderDays, tool_context: 
         time: Time of day in 24-hour HH:MM form, for example 08:00.
         days: When it repeats: daily, weekdays or weekends.
     """
+    call_id = tool_context.function_call_id
     confirmation = tool_context.tool_confirmation
     if confirmation is None:
-        status, data = prepare_reminder_proposal(title, time, days, tool_context.state)
+        status, data, _ = await propose_reminder_async(title, time, days, tool_context.state, tool_call_id=call_id)
         if status != "propose":
             return data
         tool_context.request_confirmation(hint=data["hint"], payload=data["payload"])
@@ -682,13 +869,14 @@ async def add_reminder(title: str, time: str, days: ReminderDays, tool_context: 
             "note": "The user has been asked to approve this reminder. Nothing has been added yet.",
         }
 
-    new_reminders, result = apply_reminder_decision(
+    new_reminders, result = await resolve_reminder_async(
         title,
         time,
         days,
         tool_context.state,
         confirmed=bool(confirmation.confirmed),
         edited_payload=confirmation.payload,
+        tool_call_id=call_id,
     )
     if new_reminders is not None:
         tool_context.state["reminders"] = new_reminders

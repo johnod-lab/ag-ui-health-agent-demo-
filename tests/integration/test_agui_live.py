@@ -135,12 +135,19 @@ async def test_a_broad_question_runs_checks_with_activity_step_and_alert_events(
         assert any(k in ("ACTIVITY_SNAPSHOT", "ACTIVITY_DELTA") for k in own_kinds)
         alerts = [e["value"]["id"] for e in own if e["type"] == "CUSTOM" and e["name"] == "health.alert"]
         assert alerts == [f["id"] for f in expected["findings"] if f["severity"] != "info"]
+        handoffs = [
+            e["value"]
+            for e in own
+            if e["type"] == "CUSTOM" and e["name"] == "a2a.handoff" and e["value"].get("toolCallId") == call["id"]
+        ]
+        assert len(handoffs) == 1, f"expected one a2a.handoff event for {call['args']['domain']}, got {handoffs}"
+        assert handoffs[0]["a2aState"] == "completed" and handoffs[0]["taskId"]
 
     assert len(of_type(events, "ACTIVITY_SNAPSHOT")) == 1, "one progress card per run"
     [card] = client.activities.values()
     assert card["type"] == "health_scan"
     assert [row["domain"] for row in card["content"]["checks"]] == domains
-    assert all(row["status"] == "done" for row in card["content"]["checks"])
+    assert all(row["status"] == "done" and row.get("agent_name") for row in card["content"]["checks"])
     print(f"\n[live] areas checked, in order: {domains}")
 
 
@@ -179,6 +186,9 @@ async def test_a_goal_change_pauses_for_approval_and_resumes_with_the_users_edit
     )
     assert interrupt["message"] == "Change your daily step goal from 8,000 to 9,000 steps?"
     assert "goals" not in client.state, "nothing is changed before approval"
+    first_handoffs = [e["value"] for e in of_type(first, "CUSTOM") if e["name"] == "a2a.handoff"]
+    assert first_handoffs and first_handoffs[-1]["a2aState"] == "input-required"
+    a2a_task_id = first_handoffs[-1]["taskId"]
 
     second = await client.run(
         resume=[
@@ -191,6 +201,9 @@ async def test_a_goal_change_pauses_for_approval_and_resumes_with_the_users_edit
     )
     check_stream(second)
     _finished(second)
+    second_handoffs = [e["value"] for e in of_type(second, "CUSTOM") if e["name"] == "a2a.handoff"]
+    assert second_handoffs and second_handoffs[-1]["taskId"] == a2a_task_id
+    assert second_handoffs[-1]["a2aState"] == "completed" and second_handoffs[-1]["phase"] == "resumed"
     results = list(of_type(second, "TOOL_CALL_RESULT"))
     assert results, "the resumed run delivers the result of the original tool call"
     result = json.loads(results[0]["content"])
@@ -212,6 +225,8 @@ async def test_declining_an_approval_changes_nothing(http):
     )
     check_stream(second)
     _finished(second)
+    second_handoffs = [e["value"] for e in of_type(second, "CUSTOM") if e["name"] == "a2a.handoff"]
+    assert second_handoffs and second_handoffs[-1]["a2aState"] == "canceled"
     result = json.loads(of_type(second, "TOOL_CALL_RESULT")[0]["content"])
     assert result["status"] == "declined"
     assert not [op for e in of_type(second, "STATE_DELTA") for op in e["delta"] if op["path"] == "/goals"]

@@ -329,6 +329,12 @@ pre {
   color: var(--ok);
 }
 
+.ptag--a2a {
+  border-color: color-mix(in oklab, var(--fam-reasoning) 45%, var(--line));
+  background: color-mix(in oklab, var(--fam-reasoning) 12%, var(--surface));
+  color: var(--fam-reasoning);
+}
+
 @keyframes flash {
   from {
     opacity: 0.5;

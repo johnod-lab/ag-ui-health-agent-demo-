@@ -95,9 +95,10 @@ async def test_check_health_domain_emits_progress_step_and_alert_events():
     while not out.empty():
         events.append(out.get_nowait())
     assert [e.type.value for e in events] == [
-        # first area checked in this run: the card is created, MCP provenance lands inside the step...
+        # first area checked in this run: card created, MCP provenance + A2A handoff land inside the step...
         "ACTIVITY_SNAPSHOT",
         "STEP_STARTED",
+        "CUSTOM",
         "CUSTOM",
         "STEP_FINISHED",
         "ACTIVITY_DELTA",
@@ -106,23 +107,34 @@ async def test_check_health_domain_emits_progress_step_and_alert_events():
         "ACTIVITY_DELTA",
         "STEP_STARTED",
         "CUSTOM",
+        "CUSTOM",
         "STEP_FINISHED",
         "ACTIVITY_DELTA",
         "CUSTOM",
     ]
-    snapshot, _, prov, _, done, alert = events[:6]
+    snapshot, _, prov, handoff, _, done, alert = events[:7]
     assert snapshot.activity_type == "health_scan"
     assert snapshot.content["checks"] == [
-        {"domain": "sleep", "label": "Sleep", "status": "running", "needs_attention": 0, "headline": ""}
+        {
+            "domain": "sleep",
+            "label": "Sleep",
+            "status": "running",
+            "needs_attention": 0,
+            "headline": "",
+            "agent_id": "sleep-recovery-agent",
+            "agent_name": "Sleep & Recovery",
+        }
     ]
     assert prov.name == "mcp.tool_provenance"
     assert prov.value["toolCallId"] == "call-sleep" and prov.value["readOnly"] is True
-    assert [(op.op if hasattr(op, "op") else op["op"]) for op in done.patch] == ["replace", "replace", "replace"]
+    assert handoff.name == "a2a.handoff"
+    assert handoff.value["agentId"] == "sleep-recovery-agent" and handoff.value["a2aState"] == "completed"
+    assert [(op.op if hasattr(op, "op") else op["op"]) for op in done.patch] == ["replace", "replace", "replace", "add"]
     assert alert.name == "health.alert"
     assert alert.value["id"] == "sleep.short_stretch.2026-11-09" and alert.value["severity"] == "attention"
-    added_row = events[6]
+    added_row = events[7]
     assert added_row.message_id == snapshot.message_id  # same card
-    assert events[1].step_name == "check:sleep" and events[7].step_name == "check:activity"
+    assert events[1].step_name == "check:sleep" and events[8].step_name == "check:activity"
 
 
 async def test_a_check_with_nothing_notable_raises_no_alert():
@@ -140,7 +152,7 @@ async def test_a_check_with_nothing_notable_raises_no_alert():
         events.append(out.get_nowait())
     custom_names = [e.name for e in events if e.type.value == "CUSTOM"]
     assert "health.alert" not in custom_names
-    assert custom_names == ["mcp.tool_provenance"]
+    assert custom_names == ["mcp.tool_provenance", "a2a.handoff"]
 
 
 # --- The weekly plan ---------------------------------------------------------

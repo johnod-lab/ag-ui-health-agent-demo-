@@ -11,14 +11,16 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Closes any lazily-started MCP stdio client cleanly at the end of unit test sessions."""
+"""Closes any lazily-started MCP stdio or A2A clients cleanly at the end of unit test sessions."""
 
 import pytest
 
+from app.a2a import client as a2a_client
 from app.mcp import client as mcp_client
 
 
 @pytest.fixture(scope="session", autouse=True)
-async def _cleanup_mcp_client():
+async def _cleanup_protocol_clients():
     yield
+    await a2a_client.close_active_client()
     await mcp_client.close_active_client()

@@ -185,6 +185,27 @@ Verified on `ag-ui-adk` 0.14.0 and `ag-ui-antigravity` 0.2.1 with `google-antigr
 - **Why:** MCP standardizes the server-to-data boundary (`tools/call` returning content blocks), while AG-UI standardizes the agent-to-UI boundary (typed JSON tool results + side-channel activity, step and custom events).
 - **Do:** keep a thin MCP client adapter inside the shared tool layer ([`app/tools.py`](../app/tools.py) + [`app/mcp/client.py`](../app/mcp/client.py)). Both ADK and Antigravity SDK call the exact same governed MCP subprocess, unwrap `{data, provenance}` so `TOOL_CALL_RESULT` stays 100% chart-compatible (0 required React changes), and emit `CUSTOM` `mcp.tool_provenance` between `TOOL_CALL_END` and `TOOL_CALL_RESULT`.
 
+### 18. Untrusted browser state breaks strict JSON-RPC encoders on A2A boundaries
+
+- **You see:** `ValueError: Out of range float values are not JSON compliant: inf` when forwarding shared state to a specialist A2A agent (caught by `test_a_plan_of_any_shape_in_shared_state_does_not_break_saving[stored5]` with `revision: 1e400`).
+- **Why:** In-process Python validation tolerates arbitrary Python objects (`float('inf')`, `NaN`, ADK internal state wrappers). Crossing an HTTP JSON-RPC 2.0 wire boundary runs `httpx`'s strict RFC 8259 serializer (`allow_nan=False`), which rejects non-finite floats before the specialist ever sees the message.
+- **Do:** pass only least-privilege slices of shared state (`_state_slice` in [`app/tools.py`](../app/tools.py), stripping internal keys like `_ag_ui_thread_id`) and normalize every outgoing `DataPart` through `sanitize_json_value()` in [`app/a2a/protocol.py`](../app/a2a/protocol.py).
+
+### 19. ADK and Antigravity SDK handle A2A `input-required` interrupts differently
+
+- **You see:** On ADK, a tool that calls `tool_context.request_confirmation()` exits immediately and is re-invoked from the top on resume, losing local variables. On Antigravity SDK, `await experimental_interrupt()` parks the coroutine in memory—and if the user sends a new message instead of answering, Antigravity marks the interrupt `abandoned`, which would leave the remote A2A task stuck in `input-required` forever.
+- **Do:** correlate `toolCallId -> (taskId, contextId)` server-side in `HealthA2AClient` (never storing private task IDs in AG-UI shared state, which would leak into `STATE_SNAPSHOT`), resume the exact same `taskId` on both backends, and call A2A `tasks/cancel` whenever Antigravity returns `answer.status == "abandoned"`.
+
+### 20. Sharing one `anyio` MCP client across two event loops stalls specialist A2A calls
+
+- **You see:** Running `app.a2a.server` in a background thread inside the same Python process as the host's `HealthMcpClient` made MCP-backed A2A calls take ~103 ms median (while non-MCP A2A approvals took ~5.8 ms). Running `python -m app.a2a.server` as its own OS process with a dedicated MCP client in its FastAPI `lifespan` dropped every loopback TCP specialist call to 8.8–11.2 ms.
+- **Do:** run remote A2A servers in their own OS process (with their own `HealthMcpClient` lifecycle), or use `--a2a-mode embedded` on the host's single event loop.
+
+### 21. Restore previous protocol clients on FastAPI `lifespan` exit
+
+- **You see:** Spinning up a temporary `create_app(..., a2a_mode="off")` inside a unit test left the module-global A2A mode stuck on `"off"` after `TestClient` closed, breaking subsequent tests in the same process.
+- **Do:** snapshot and restore `(prev_mcp_source, prev_mcp_client)` and `(prev_a2a_mode, prev_a2a_client)` inside `create_app()`'s `lifespan` teardown ([`app/server.py`](../app/server.py)).
+
 ## Part 2. Other things to look out for
 
 ### The protocol and the bridge

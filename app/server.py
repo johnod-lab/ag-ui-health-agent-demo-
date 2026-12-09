@@ -44,6 +44,7 @@ from sse_starlette.sse import EventSourceResponse
 from starlette.staticfiles import StaticFiles
 
 from . import config, security
+from .a2a import client as a2a_client
 from .agent import build_agui_app
 from .agui.bridge import HealthBridge
 from .antigravity_agent import build_antigravity_agent
@@ -58,6 +59,8 @@ DATA_SOURCES = mcp_client.DATA_SOURCES
 DEFAULT_DATA_SOURCE = mcp_client.DEFAULT_DATA_SOURCE
 MCP_STORES = mcp_client.MCP_STORES
 DEFAULT_MCP_STORE = mcp_client.DEFAULT_MCP_STORE
+A2A_MODES = a2a_client.A2A_MODES
+DEFAULT_A2A_MODE = a2a_client.DEFAULT_A2A_MODE
 DEFAULT_PORT = 5173
 DEFAULT_STATIC_DIR = config.REPO_ROOT / "web" / "dist"
 MAX_REQUEST_BYTES = 1_000_000  # a run input carries the whole conversation; 1 MB is far more than enough
@@ -82,6 +85,11 @@ def resolve_data_source(value: str | None = None) -> str:
 def resolve_mcp_store(value: str | None = None) -> str:
     """Returns which governed store the MCP server queries: 'sqlite' (default) or 'bigquery'."""
     return mcp_client.resolve_mcp_store(value)
+
+
+def resolve_a2a_mode(value: str | None = None, *, a2a_url: str | None = None) -> str:
+    """Returns how specialist sub-agents are invoked: 'embedded' (default), 'http', or 'off'."""
+    return a2a_client.resolve_a2a_mode(value, a2a_url=a2a_url)
 
 
 def build_bridge() -> HealthBridge:
@@ -109,6 +117,8 @@ def create_app(
     mcp_store: str | None = None,
     mcp_url: str | None = None,
     sqlite_path: Path | None = None,
+    a2a_mode: str | None = None,
+    a2a_url: str | None = None,
 ) -> FastAPI:
     """Assembles the server. Every /api and /agent route needs the bearer token."""
     # TODO(security): no TLS. Fine on loopback; anything shared needs HTTPS in front.
@@ -120,25 +130,41 @@ def create_app(
     chosen_data_source = resolve_data_source(data_source)
     chosen_mcp_store = resolve_mcp_store(mcp_store)
     chosen_mcp_url = (mcp_url if mcp_url is not None else os.environ.get("HEALTH_MCP_URL")) or None
+    chosen_a2a_url = (a2a_url if a2a_url is not None else os.environ.get("HEALTH_A2A_URL")) or None
+    chosen_a2a_mode = resolve_a2a_mode(a2a_mode, a2a_url=chosen_a2a_url)
     antigravity = build_antigravity_agent() if chosen_backend == "antigravity" else None
     mcp_conn = (
         mcp_client.HealthMcpClient(store=chosen_mcp_store, sqlite_path=sqlite_path, mcp_url=chosen_mcp_url)
         if chosen_data_source == "mcp"
         else None
     )
+    a2a_conn = (
+        a2a_client.HealthA2AClient(mode=chosen_a2a_mode, a2a_url=chosen_a2a_url)
+        if chosen_a2a_mode != "off"
+        else None
+    )
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
+        prev_mcp_source = mcp_client.active_data_source()
+        prev_mcp_client = mcp_client.active_client()
+        prev_a2a_mode = a2a_client.active_a2a_mode()
+        prev_a2a_client = a2a_client.active_client()
         mcp_client.configure_runtime(data_source=chosen_data_source, client=mcp_conn)
+        a2a_client.configure_runtime(mode=chosen_a2a_mode, client=a2a_conn)
         try:
             yield
         finally:
             if antigravity is not None:
                 await antigravity.close()
+            if a2a_conn is not None:
+                await a2a_conn.close()
+            if a2a_client.active_client() is a2a_conn:
+                a2a_client.configure_runtime(mode=prev_a2a_mode, client=prev_a2a_client)
             if mcp_conn is not None:
                 await mcp_conn.close()
             if mcp_client.active_client() is mcp_conn:
-                mcp_client.configure_runtime(data_source=chosen_data_source, client=None)
+                mcp_client.configure_runtime(data_source=prev_mcp_source, client=prev_mcp_client)
 
     app = FastAPI(
         title="Health Companion (AG-UI demo)",
@@ -151,6 +177,8 @@ def create_app(
     app.state.data_source = chosen_data_source
     app.state.mcp_store = chosen_mcp_store if chosen_data_source == "mcp" else None
     app.state.mcp_client = mcp_conn
+    app.state.a2a_mode = chosen_a2a_mode
+    app.state.a2a_client = a2a_conn
 
     authenticated = Depends(security.require_token(token))
     agent_limit = Depends(security.RateLimiter(AGENT_RUNS_PER_MINUTE).dependency())
@@ -162,6 +190,20 @@ def create_app(
         if mcp_conn is not None:
             return JSONResponse(await mcp_conn.read_dataset())
         return JSONResponse(ds.load())
+
+    @app.get("/api/a2a/agents", dependencies=[authenticated, api_limit])
+    async def a2a_agents() -> JSONResponse:
+        """Discovered A2A specialist Agent Cards behind the host orchestrator."""
+        if a2a_conn is None:
+            return JSONResponse({"mode": "off", "agents": []})
+        cards = await a2a_conn.discover_agents()
+        return JSONResponse(
+            {
+                "mode": chosen_a2a_mode,
+                "transport": a2a_conn.transport,
+                "agents": [card.model_dump() for card in cards],
+            }
+        )
 
     if antigravity is not None:
 
@@ -280,6 +322,16 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional path to the synthetic FHIR SQLite DB. Also read from HEALTH_MCP_SQLITE_PATH.",
     )
+    parser.add_argument(
+        "--a2a-mode",
+        default=None,
+        help="Specialist A2A delegation mode: embedded (default), http, or off. Also read from HEALTH_DEMO_A2A_MODE.",
+    )
+    parser.add_argument(
+        "--a2a-url",
+        default=None,
+        help="Optional standalone A2A specialist server URL (e.g., http://127.0.0.1:8770). Also read from HEALTH_A2A_URL.",
+    )
     parser.add_argument("--static-dir", type=Path, default=DEFAULT_STATIC_DIR)
     args = parser.parse_args(argv)
 
@@ -302,6 +354,12 @@ def main(argv: list[str] | None = None) -> int:
         chosen_mcp_store = resolve_mcp_store(args.mcp_store)
     except ValueError as error:
         print(f"--mcp-store: {error}", file=sys.stderr)
+        return 2
+
+    try:
+        chosen_a2a_mode = resolve_a2a_mode(args.a2a_mode, a2a_url=args.a2a_url)
+    except ValueError as error:
+        print(f"--a2a-mode: {error}", file=sys.stderr)
         return 2
 
     token = os.environ.get("HEALTH_DEMO_TOKEN") or security.new_token()
@@ -328,16 +386,19 @@ def main(argv: list[str] | None = None) -> int:
         mcp_store=chosen_mcp_store,
         mcp_url=args.mcp_url,
         sqlite_path=args.sqlite_path,
+        a2a_mode=chosen_a2a_mode,
+        a2a_url=args.a2a_url,
     )
 
     open_host = args.public_host or "127.0.0.1"
     data_label = f"mcp ({chosen_mcp_store})" if chosen_data_source == "mcp" else "local"
     logger.info(
-        "Listening on %s, port %s. Backend: %s. Data source: %s. Model: %s.",
+        "Listening on %s, port %s. Backend: %s. Data source: %s. A2A: %s. Model: %s.",
         ", ".join(bound),
         args.port,
         chosen_backend,
         data_label,
+        chosen_a2a_mode,
         config.model_name(),
     )
     logger.info("Answering to the host names: %s.", ", ".join(allowed_hosts))

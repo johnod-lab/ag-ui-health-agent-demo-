@@ -192,6 +192,7 @@ function Dashboard({ token, data, onAccessLost }: { token: string; data: HealthD
             stopped={agent.stopped}
             answers={agent.answers}
             provenance={agent.provenance}
+            handoffs={agent.handoffs}
             personaName={meta.persona.name}
             onSend={agent.send}
             onStop={agent.stop}
@@ -208,7 +209,9 @@ function Dashboard({ token, data, onAccessLost }: { token: string; data: HealthD
         </div>
       </main>
 
-      {inspectorOpen && <Inspector log={agent.log} threadId={agent.threadId} provenance={agent.provenance} onClear={agent.clearLog} onClose={() => setInspectorOpen(false)} />}
+      {inspectorOpen && (
+        <Inspector log={agent.log} threadId={agent.threadId} provenance={agent.provenance} handoffs={agent.handoffs} onClear={agent.clearLog} onClose={() => setInspectorOpen(false)} />
+      )}
       <Notifications fresh={fresh} settled={!running} onDismiss={agent.dismissFreshAlerts} />
     </div>
   );

@@ -17,6 +17,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { countByFamily, FAMILIES, type Family, type LogEntry } from '../agent/eventLog';
+import type { A2AHandoff } from '../agent/handoffs';
 import type { ToolProvenance } from '../agent/provenance';
 import { formatNumber } from '../lib/format';
 import { Icon } from './Icon';
@@ -36,6 +37,7 @@ interface InspectorProps {
   log: LogEntry[];
   threadId: string;
   provenance: Record<string, ToolProvenance>;
+  handoffs: Record<string, A2AHandoff[]>;
   onClear: () => void;
   onClose: () => void;
 }
@@ -45,7 +47,7 @@ interface InspectorProps {
  * run input it sends, in order. Streaming deltas for the same message or tool
  * call are folded into one row with a count.
  */
-export function Inspector({ log, threadId, provenance, onClear, onClose }: InspectorProps) {
+export function Inspector({ log, threadId, provenance, handoffs, onClear, onClose }: InspectorProps) {
   const [hidden, setHidden] = useState<ReadonlySet<Family>>(new Set());
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const scroller = useRef<HTMLOListElement>(null);
@@ -56,6 +58,7 @@ export function Inspector({ log, threadId, provenance, onClear, onClose }: Inspe
   const selected = selectedSeq === null ? null : (log.find((entry) => entry.seq === selectedSeq) ?? null);
   const total = Object.values(totals).reduce((sum, count) => sum + count, 0);
   const mcpCalls = useMemo(() => Object.values(provenance), [provenance]);
+  const a2aHandoffs = useMemo(() => Object.values(handoffs).flat(), [handoffs]);
 
   // Follow new events, unless the reader has scrolled up to look at earlier ones.
   // Only a change in the rows moves the list: selecting a row must leave it where it is.
@@ -89,6 +92,11 @@ export function Inspector({ log, threadId, provenance, onClear, onClose }: Inspe
         <p className="inspector__meta">
           {formatNumber(total)} {total === 1 ? 'event' : 'events'} · thread <code>{threadId.slice(0, 8)}</code>
         </p>
+        {a2aHandoffs.length > 0 && (
+          <span className="ptag ptag--a2a">
+            A2A · {formatNumber(a2aHandoffs.length)} {a2aHandoffs.length === 1 ? 'handoff' : 'handoffs'}
+          </span>
+        )}
         {mcpCalls.length > 0 && (
           <span className="ptag ptag--mcp">
             MCP · {mcpCalls[mcpCalls.length - 1].store} · {formatNumber(mcpCalls.length)} {mcpCalls.length === 1 ? 'call' : 'calls'}

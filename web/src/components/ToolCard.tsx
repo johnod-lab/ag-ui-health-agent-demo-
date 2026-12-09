@@ -16,6 +16,7 @@
 
 import type { ChartFocus } from '../agent/frontendTools';
 import { FOCUS_CHART_TOOL_NAME } from '../agent/frontendTools';
+import type { A2AHandoff } from '../agent/handoffs';
 import type { ToolProvenance } from '../agent/provenance';
 import { describeCall, readToolView } from '../agent/toolViews';
 import { UNANNOUNCED_CALL, type ActivityBlock, type ToolBlock } from '../agent/transcript';
@@ -53,16 +54,26 @@ interface ToolCardProps {
   running: boolean;
   answers: Record<string, ApprovalAnswer>;
   provenance?: ToolProvenance;
+  handoffs?: A2AHandoff[];
   onAnswer: (interruptId: string, response: ApprovalAnswer) => void;
   onShowOnChart: (focus: ChartFocus) => void;
 }
 
 /** One tool call: what was asked, how it went, and its result drawn in a way that suits the tool. */
-export function ToolCard({ block, running, answers, provenance, onAnswer, onShowOnChart }: ToolCardProps) {
+export function ToolCard({ block, running, answers, provenance, handoffs, onAnswer, onShowOnChart }: ToolCardProps) {
   const title = describeCall(block.name, block.args);
   const runsInBrowser = block.name === FOCUS_CHART_TOOL_NAME;
   const view = readToolView(block.name, block.result, block.args);
   const figure = block.approval ? null : <ToolFigure view={view} running={running} onShowOnChart={onShowOnChart} />;
+  const latestHandoff = handoffs && handoffs.length > 0 ? handoffs[handoffs.length - 1] : undefined;
+  const a2aBadge = latestHandoff ? (
+    <span
+      className="ptag ptag--a2a"
+      title={`A2A ${latestHandoff.protocol} · ${latestHandoff.agentId} · task ${latestHandoff.taskId} · ${latestHandoff.statusHistory.join(' -> ')}`}
+    >
+      A2A · {latestHandoff.agentName} · {latestHandoff.a2aState}
+    </span>
+  ) : null;
   const mcpBadge = provenance ? (
     <span className="ptag ptag--mcp" title={`MCP ${provenance.transport} · ${provenance.store} · ${provenance.rowsRead} rows · read-only`}>
       MCP · {provenance.store} · {formatNumber(Math.round(provenance.latencyMs))} ms
@@ -73,6 +84,12 @@ export function ToolCard({ block, running, answers, provenance, onAnswer, onShow
       <summary className="raw__summary">
         <code>{block.name}</code> · arguments and result
       </summary>
+      {handoffs && handoffs.length > 0 && (
+        <>
+          <p className="raw__label">A2A handoff trace</p>
+          <pre className="raw__code">{pretty(handoffs.length === 1 ? handoffs[0] : handoffs, null)}</pre>
+        </>
+      )}
       {provenance && (
         <>
           <p className="raw__label">MCP provenance</p>
@@ -105,6 +122,7 @@ export function ToolCard({ block, running, answers, provenance, onAnswer, onShow
             </span>
             <h3 className="tool__title">{title}</h3>
             <span className={toReview > 0 ? 'chip chip--watch' : 'chip chip--ok'}>{toReview > 0 ? `${formatNumber(toReview)} to review` : 'In range'}</span>
+            {a2aBadge}
             {mcpBadge}
             <span className="ptag">tool call</span>
           </summary>
@@ -142,6 +160,7 @@ export function ToolCard({ block, running, answers, provenance, onAnswer, onShow
             Needs your approval
           </span>
         )}
+        {a2aBadge}
         {mcpBadge}
         <span className="ptag">{block.approval ? 'interrupt' : runsInBrowser ? 'frontend tool' : 'tool call'}</span>
       </header>
@@ -169,6 +188,8 @@ interface ScanRow {
   running: boolean;
   needsAttention: number;
   headline: string;
+  agentName: string | null;
+  taskId: string | null;
 }
 
 function readScanRows(content: Record<string, unknown>): ScanRow[] {
@@ -177,7 +198,15 @@ function readScanRows(content: Record<string, unknown>): ScanRow[] {
     const row = rec(item);
     const label = str(row?.label);
     if (row && label) {
-      rows.push({ domain: str(row.domain) ?? label, label, running: row.status !== 'done', needsAttention: num(row.needs_attention) ?? 0, headline: str(row.headline) ?? '' });
+      rows.push({
+        domain: str(row.domain) ?? label,
+        label,
+        running: row.status !== 'done',
+        needsAttention: num(row.needs_attention) ?? 0,
+        headline: str(row.headline) ?? '',
+        agentName: str(row.agent_name),
+        taskId: str(row.task_id),
+      });
     }
   }
   return rows;
@@ -223,7 +252,14 @@ export function ActivityCard({ block, running }: { block: ActivityBlock; running
             <li key={row.domain} className="scan__row">
               {working ? <Icon name="progress_activity" className="spin scan__icon" /> : row.running ? <Icon name="block" className="scan__icon" /> : row.needsAttention > 0 ? <Icon name="warning" className="scan__icon scan__icon--watch" /> : <Icon name="check_circle" className="scan__icon scan__icon--ok" />}
               <span className="scan__label">{row.label}</span>
-              <span className="scan__headline">{working ? 'Checking…' : row.running ? 'Stopped' : row.headline}</span>
+              <span className="scan__headline">
+                {row.agentName && (
+                  <span className="ptag ptag--a2a" title={row.taskId ? `A2A task ${row.taskId}` : `A2A specialist: ${row.agentName}`}>
+                    A2A · {row.agentName}
+                  </span>
+                )}
+                <span>{working ? 'Checking…' : row.running ? 'Stopped' : row.headline}</span>
+              </span>
               {!row.running && (
                 <span className={row.needsAttention > 0 ? 'chip chip--watch' : 'chip chip--ok'}>{row.needsAttention > 0 ? `${formatNumber(row.needsAttention)} to review` : 'In range'}</span>
               )}

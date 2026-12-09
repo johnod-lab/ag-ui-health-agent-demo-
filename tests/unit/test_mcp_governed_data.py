@@ -252,16 +252,21 @@ async def test_read_tool_emits_mcp_provenance_on_adk_side_channel_and_skips_in_l
         mcp_events = []
         while not out.empty():
             mcp_events.append(out.get_nowait())
-        assert len(mcp_events) == 1
-        assert mcp_events[0].name == MCP_PROVENANCE_EVENT
-        assert mcp_events[0].value["toolCallId"] == "call-sleep-mcp"
-        assert mcp_events[0].value["store"] == "sqlite-fhir"
+        prov_events = [e for e in mcp_events if e.name == MCP_PROVENANCE_EVENT]
+        assert len(prov_events) == 1
+        assert prov_events[0].value["toolCallId"] == "call-sleep-mcp"
+        assert prov_events[0].value["store"] == "sqlite-fhir"
 
         # Switching to local mode bypasses MCP and emits no mcp.tool_provenance.
         mcp_client.configure_runtime(data_source="local", client=None)
+        side_channel.note_call("call-sleep-local", "get_sleep_nights", {"days": 7})
         data_local = await tools.get_sleep_nights(7)
+        channel.release("call-sleep-local")
         assert data_local == data_mcp
-        assert out.empty()
+        local_events = []
+        while not out.empty():
+            local_events.append(out.get_nowait())
+        assert [e for e in local_events if e.name == MCP_PROVENANCE_EVENT] == []
     finally:
         await client.close()
         mcp_client.configure_runtime(data_source=prev_source, client=prev_client)

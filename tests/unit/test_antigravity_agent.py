@@ -162,21 +162,25 @@ async def test_antigravity_check_health_domain_emits_progress_step_and_alerts_on
         "ACTIVITY_SNAPSHOT",
         "STEP_STARTED",
         "CUSTOM",
+        "CUSTOM",
         "STEP_FINISHED",
         "ACTIVITY_DELTA",
         "CUSTOM",
         "ACTIVITY_DELTA",
         "STEP_STARTED",
         "CUSTOM",
+        "CUSTOM",
         "STEP_FINISHED",
         "ACTIVITY_DELTA",
         "CUSTOM",
     ]
-    assert events[0].message_id == events[6].message_id
+    assert events[0].message_id == events[7].message_id
     assert [e.name for e in events if e.type.value == "CUSTOM"] == [
         "mcp.tool_provenance",
+        "a2a.handoff",
         "health.alert",
         "mcp.tool_provenance",
+        "a2a.handoff",
         "health.alert",
     ]
 
@@ -215,8 +219,10 @@ async def test_antigravity_set_week_plan_emits_snapshot_and_keeps_user_ticks():
 
     assert result == {"status": "saved", "week_of": "2026-11-30", "items_saved": 2, "ticks_kept": 1}
     events = bridge.drain()
-    assert [e.type for e in events] == ["STATE_SNAPSHOT"]
-    plan = events[0].snapshot["plan"]
+    assert [e.type.value for e in events] == ["CUSTOM", "STATE_SNAPSHOT"]
+    assert events[0].name == "a2a.handoff"
+    assert events[0].value["agentId"] == "care-plan-coach-agent"
+    plan = events[1].snapshot["plan"]
     assert plan["revision"] == 3 and plan["updated_by"] == "agent"
     assert [(i["title"], i["done"]) for i in plan["items"]] == [
         ("Walk the dog twice", True),

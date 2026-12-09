@@ -38,6 +38,7 @@ import { readSharedState, type Goals, type Plan, type Reminder, type SharedState
 import { ALERT_EVENT, mergeAlert, readAlert, type HealthAlert } from './alerts';
 import { appendEvent, appendRequest, type LogEntry } from './eventLog';
 import { FRONTEND_TOOLS } from './frontendTools';
+import { A2A_HANDOFF_EVENT, readHandoff, type A2AHandoff } from './handoffs';
 import { MCP_PROVENANCE_EVENT, readProvenance, type ToolProvenance } from './provenance';
 
 export type RunStatus = 'idle' | 'running' | 'awaiting_approval';
@@ -84,6 +85,8 @@ export interface HealthAgent {
   alerts: HealthAlert[];
   /** MCP governance provenance keyed by tool call id, from custom `mcp.tool_provenance` events. */
   provenance: Record<string, ToolProvenance>;
+  /** A2A specialist handoff traces keyed by tool call id (preserves pause -> resume sequences). */
+  handoffs: Record<string, A2AHandoff[]>;
   /** Alerts that arrived since the notification was last dismissed. */
   freshAlertIds: string[];
   /** Counts STATE_DELTA events, so the page can show that the agent just changed shared state. */
@@ -159,6 +162,7 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
   const [alerts, setAlerts] = useState<HealthAlert[]>([]);
   const alertsRef = useRef<HealthAlert[]>([]);
   const [provenance, setProvenance] = useState<Record<string, ToolProvenance>>({});
+  const [handoffs, setHandoffs] = useState<Record<string, A2AHandoff[]>>({});
   const [freshAlertIds, setFreshAlertIds] = useState<string[]>([]);
   const [stateUpdates, setStateUpdates] = useState(0);
 
@@ -240,6 +244,16 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
             const prov = readProvenance(event.value);
             if (prov) {
               setProvenance((current) => ({ ...current, [prov.toolCallId]: prov }));
+            }
+            return;
+          }
+          if (event.name === A2A_HANDOFF_EVENT) {
+            const handoff = readHandoff(event.value);
+            if (handoff) {
+              setHandoffs((current) => ({
+                ...current,
+                [handoff.toolCallId]: [...(current[handoff.toolCallId] ?? []), handoff],
+              }));
             }
             return;
           }
@@ -424,6 +438,7 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
     setStopped(false);
     setAlerts([]);
     setProvenance({});
+    setHandoffs({});
     setFreshAlertIds([]);
     setStateUpdates(0);
     setLog([]);
@@ -454,6 +469,7 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
       log,
       alerts,
       provenance,
+      handoffs,
       freshAlertIds,
       stateUpdates,
       send,
@@ -465,6 +481,6 @@ export function useHealthAgent(options: HealthAgentOptions): HealthAgent {
       clearLog,
       dismissFreshAlerts,
     }),
-    [agent, messages, shared, status, interrupts, answers, failure, stopped, log, alerts, provenance, freshAlertIds, stateUpdates, send, stop, retry, reset, answer, editShared, clearLog, dismissFreshAlerts],
+    [agent, messages, shared, status, interrupts, answers, failure, stopped, log, alerts, provenance, handoffs, freshAlertIds, stateUpdates, send, stop, retry, reset, answer, editShared, clearLog, dismissFreshAlerts],
   );
 }

@@ -23,6 +23,7 @@
  * readable; the row keeps the combined text.
  */
 
+import { A2A_HANDOFF_EVENT, formatHandoffLine, readHandoff } from './handoffs';
 import { formatProvenanceLine, MCP_PROVENANCE_EVENT, readProvenance } from './provenance';
 
 export type Family = 'request' | 'lifecycle' | 'text' | 'tool' | 'state' | 'activity' | 'reasoning' | 'custom';
@@ -129,6 +130,12 @@ export function summarize(event: Record<string, unknown>): string {
         const prov = readProvenance(event.value);
         if (prov) {
           return `${MCP_PROVENANCE_EVENT}: ${formatProvenanceLine(prov)}`;
+        }
+      }
+      if (event.name === A2A_HANDOFF_EVENT) {
+        const handoff = readHandoff(event.value);
+        if (handoff) {
+          return `${A2A_HANDOFF_EVENT}: ${formatHandoffLine(handoff)}`;
         }
       }
       return `${String(event.name ?? '')}: ${clip(event.value, 70)}`;

@@ -138,7 +138,11 @@ async def set_week_plan(items: list[PlanItem]) -> dict:
         items: Four to seven small, concrete actions spread across the week.
     """
     state = experimental_get_state()
-    plan, result = tools.build_week_plan(items, state.get("plan"))
+    plan, result = await tools.compose_week_plan_async(
+        items,
+        state.get("plan"),
+        tool_call_id=_CURRENT_TOOL_CALL_ID.get(),
+    )
     if plan is not None:
         experimental_set_state({**state, "plan": plan})
     return result
@@ -160,8 +164,9 @@ async def update_goal(goal: GoalName, target: float) -> dict:
         goal: Which goal to change: steps (per day), sleep_hours (per night) or active_minutes (per day).
         target: The new target.
     """
+    call_id = _CURRENT_TOOL_CALL_ID.get()
     state = experimental_get_state()
-    status, data = tools.prepare_goal_proposal(goal, target, state)
+    status, data, pending_task = await tools.propose_goal_async(goal, target, state, tool_call_id=call_id)
     if status != "propose":
         return data
 
@@ -171,6 +176,7 @@ async def update_goal(goal: GoalName, target: float) -> dict:
         metadata={"proposal": data["payload"]},
     )
     if answer.status == "abandoned":
+        await tools.cancel_pending_a2a_task(pending_task, tool="update_goal", tool_call_id=call_id)
         return {
             "status": "abandoned",
             "goal": goal,
@@ -178,8 +184,14 @@ async def update_goal(goal: GoalName, target: float) -> dict:
         }
     confirmed, edited = (False, None) if answer.status == "cancelled" else _parse_confirmation(answer.payload)
     latest_state = experimental_get_state()
-    new_goals, result = tools.apply_goal_decision(
-        goal, target, latest_state, confirmed=confirmed, edited_payload=edited
+    new_goals, result = await tools.resolve_goal_async(
+        goal,
+        target,
+        latest_state,
+        confirmed=confirmed,
+        edited_payload=edited,
+        tool_call_id=call_id,
+        pending_task=pending_task,
     )
     if new_goals is not None:
         experimental_set_state({**latest_state, "goals": new_goals})
@@ -194,8 +206,11 @@ async def add_reminder(title: str, time: str, days: ReminderDays) -> dict:
         time: Time of day in 24-hour HH:MM form, for example 08:00.
         days: When it repeats: daily, weekdays or weekends.
     """
+    call_id = _CURRENT_TOOL_CALL_ID.get()
     state = experimental_get_state()
-    status, data = tools.prepare_reminder_proposal(title, time, days, state)
+    status, data, pending_task = await tools.propose_reminder_async(
+        title, time, days, state, tool_call_id=call_id
+    )
     if status != "propose":
         return data
 
@@ -205,14 +220,22 @@ async def add_reminder(title: str, time: str, days: ReminderDays) -> dict:
         metadata={"proposal": data["payload"]},
     )
     if answer.status == "abandoned":
+        await tools.cancel_pending_a2a_task(pending_task, tool="add_reminder", tool_call_id=call_id)
         return {
             "status": "abandoned",
             "note": "The user sent a new message instead of answering. Nothing was added.",
         }
     confirmed, edited = (False, None) if answer.status == "cancelled" else _parse_confirmation(answer.payload)
     latest_state = experimental_get_state()
-    new_reminders, result = tools.apply_reminder_decision(
-        title, time, days, latest_state, confirmed=confirmed, edited_payload=edited
+    new_reminders, result = await tools.resolve_reminder_async(
+        title,
+        time,
+        days,
+        latest_state,
+        confirmed=confirmed,
+        edited_payload=edited,
+        tool_call_id=call_id,
+        pending_task=pending_task,
     )
     if new_reminders is not None:
         experimental_set_state({**latest_state, "reminders": new_reminders})

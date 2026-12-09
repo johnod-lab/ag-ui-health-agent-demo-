@@ -69,6 +69,21 @@ describe('summarize', () => {
         value: { toolCallId: 'c1', tool: 'get_sleep_nights', store: 'sqlite-fhir', rowsRead: 98, latencyMs: 11.4, readOnly: true },
       }),
     ).toBe('mcp.tool_provenance: sqlite-fhir · get_sleep_nights · 98 rows · 11 ms · read-only');
+    expect(
+      summarize({
+        type: 'CUSTOM',
+        name: 'a2a.handoff',
+        value: {
+          toolCallId: 'c2',
+          agentId: 'care-plan-coach-agent',
+          agentName: 'Care-Plan & Approval Coach',
+          skill: 'propose_goal_change',
+          taskId: 'task-1',
+          a2aState: 'input-required',
+          latencyMs: 3.4,
+        },
+      }),
+    ).toBe('a2a.handoff: Care-Plan & Approval Coach · propose_goal_change · input-required · 3 ms');
     expect(summarize({ type: 'TOOL_CALL_RESULT', content: 'x'.repeat(500) }).length).toBeLessThanOrEqual(96);
   });
 });

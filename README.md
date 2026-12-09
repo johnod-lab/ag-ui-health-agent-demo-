@@ -3,6 +3,7 @@
 > **Companion blog series on Medium (Google Cloud):**
 > - **Episode 1 (`ep-01`):** [Beyond the Chat Box: Building a Health App on AG-UI with ADK and Google Antigravity](https://medium.com/google-cloud/beyond-the-chat-box-building-a-health-app-on-ag-ui-with-adk-and-google-antigravity-d25052cfa6ed)
 > - **Episode 2 (`ep-02`):** [AG-UI + MCP in Practice: Moving Health Companion Off Local Files to Governed Data Tools](https://medium.com/google-cloud/ag-ui-mcp-in-practice-moving-health-companion-off-local-files-to-governed-data-tools-1f5251e1852b)
+> - **Episode 3 (`ep-03`):** *AG-UI + A2A Together: Streaming Multi-Agent Handoffs and Approvals Into One Screen (Drafted — local branch `ep-03-a2a-multi-agent`)*
 
 A personal health monitoring demo built to show the [AG-UI protocol](https://docs.ag-ui.com/introduction): the open, event-based protocol that connects an AI agent to the application a person is using.
 
@@ -92,6 +93,9 @@ If your machine installs Python packages through a mirror, read [gotchas, entry 
 | `--mcp-store sqlite\|bigquery` | Governed read-only store behind `app.mcp.server`: `sqlite` (default, synthetic FHIR R4 SQLite) or `bigquery` (parameterized BigQuery REST) |
 | `--mcp-url URL` | Optional Streamable HTTP MCP endpoint (e.g. standalone `app.mcp.server` or MCP Toolbox for Databases) |
 | `--sqlite-path PATH` | Optional path to the synthetic FHIR SQLite database |
+| `--a2a-mode embedded\|http\|off` | How specialist sub-agents are invoked: `embedded` (default, A2A JSON-RPC 2.0 + SSE over ASGI), `http` (standalone `app.a2a.server`), or `off` |
+| `HEALTH_DEMO_A2A_MODE` | The same as `--a2a-mode` (`embedded`, `http`, or `off`) |
+| `--a2a-url URL` | Optional standalone A2A specialist hub URL (e.g., `http://127.0.0.1:8770`). Also read from `HEALTH_A2A_URL` |
 | `--port 5173` | Port to listen on (default 5173) |
 | `--public-host my-workstation.example.com` | Also listen on that host's addresses, so you can open the app from another machine. Default: this machine only. There is no TLS, so use this only on a network you trust |
 | `--allow-host name` | Also answer requests addressed to this host name. Repeat it for more names. A leading dot allows every name under a domain: `--allow-host .proxy.example.com`. You need it when the app is reached under a name the server was not started with, for example through a proxy |
@@ -132,7 +136,9 @@ app/
   antigravity_agent.py  the Google Antigravity SDK agent: hardened harness, shared tool cores
   prompts.py            shared rules: dynamic prompt for ADK, static prompt + silent tools for Antigravity
   tools.py              10 tools and shared validation/tick logic: 7 read, 3 write (2 ask first)
-  health/               the dataset loader and the statistics
+  health/               the dataset loader, statistics and shared care-plan validators
+  mcp/                  governed read-only FHIR R4 SQLite & BigQuery REST MCP server and client
+  a2a/                  three specialist A2A agents (JSON-RPC 2.0 + SSE + Agent Cards) and client
   agui/                 the ADK bridge subclass and the side channel for tool events
   server.py             one FastAPI app: /agent (--backend adk|antigravity), /api/health and the web app
   security.py           token check, host name check, rate limit, body limit, response headers
@@ -159,6 +165,7 @@ The agent code sits in `app/` because the project started from the ADK project t
 | [What AG-UI is, and why it helps](docs/ag-ui.md) | The protocol in plain terms, and what it gives you |
 | [How it works](docs/how-it-works.md) | The pieces, one run on the wire, and each building block in turn |
 | [MCP governance](docs/mcp-governance.md) | Governed FHIR R4 SQLite & BigQuery REST MCP server, wire provenance, and CLI modes |
+| [A2A multi-agent](docs/a2a-multi-agent.md) | Three specialist A2A agents, Agent Cards, lane badges, and cross-protocol `input-required` approvals |
 | [Flows](docs/flows.md) | Eight sequence diagrams, drawn from real runs, of how the pieces work together |
 | [Event map](docs/event-map.md) | From what you see, to the events behind it, to the code |
 | [Walkthrough](docs/walkthrough.md) | A tour of the app with screenshots |
