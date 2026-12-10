@@ -3,7 +3,7 @@
 > **Companion blog series on Medium (Google Cloud):**
 > - **Episode 1 (`ep-01`):** [Beyond the Chat Box: Building a Health App on AG-UI with ADK and Google Antigravity](https://medium.com/google-cloud/beyond-the-chat-box-building-a-health-app-on-ag-ui-with-adk-and-google-antigravity-d25052cfa6ed)
 > - **Episode 2 (`ep-02`):** [AG-UI + MCP in Practice: Moving Health Companion Off Local Files to Governed Data Tools](https://medium.com/google-cloud/ag-ui-mcp-in-practice-moving-health-companion-off-local-files-to-governed-data-tools-1f5251e1852b)
-> - **Episode 3 (`ep-03`):** *AG-UI + A2A Together: Streaming Multi-Agent Handoffs and Approvals Into One Screen (Drafted — local branch `ep-03-a2a-multi-agent`)*
+> - **Episode 3 (`ep-03`):** [AG-UI + A2A Together: Streaming Multi-Agent Handoffs and Approvals Into One Screen](https://medium.com/google-cloud/ag-ui-a2a-together-streaming-multi-agent-handoffs-and-approvals-into-one-screen-8629a673653d)
 
 A personal health monitoring demo built to show the [AG-UI protocol](https://docs.ag-ui.com/introduction): the open, event-based protocol that connects an AI agent to the application a person is using.
 
